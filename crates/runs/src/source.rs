@@ -47,7 +47,7 @@ pub(crate) async fn prefetch(program: &Path, slug: &str, commit: &str) -> Result
         .ok_or_else(|| format!("nix flake prefetch {flake} printed no store path"))
 }
 
-fn github_token(nix_config: &str) -> Option<String> {
+pub(crate) fn github_token(nix_config: &str) -> Option<String> {
     nix_config
         .lines()
         .filter_map(|line| {

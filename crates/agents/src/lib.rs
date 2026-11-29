@@ -3,6 +3,7 @@ mod run;
 mod ui;
 
 pub use run::{RECIPE_SOCKET, Task};
+pub use accounts::same_origin;
 pub use ui::SEARCH_HELP;
 
 use std::{

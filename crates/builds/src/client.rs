@@ -287,8 +287,8 @@ mod tests {
 
     #[test]
     fn error_bodies_shrink_to_one_line() {
-        let page = "<!DOCTYPE html>\n<html><head><title>chi.nshard.com | 524: A timeout occurred</title></head></html>";
-        assert_eq!(summary(page), "chi.nshard.com | 524: A timeout occurred");
+        let page = "<!DOCTYPE html>\n<html><head><title>chi.example.com | 524: A timeout occurred</title></head></html>";
+        assert_eq!(summary(page), "chi.example.com | 524: A timeout occurred");
         assert_eq!(summary("<html><body>bad gateway</body>\n</html>"), "html page");
         assert_eq!(summary("build is closed\n"), "build is closed");
     }

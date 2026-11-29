@@ -1,5 +1,6 @@
 mod home;
 mod mcp;
+mod setup;
 
 use axum::{
     Extension, Router,
@@ -55,6 +56,7 @@ struct Apps {
     devices: devices::Devices,
     tracker: tracker::Tracker,
     runs: runs::Runs,
+    setup: setup::Setup,
 }
 
 async fn status(
@@ -104,10 +106,14 @@ async fn serve() -> Result<(), String> {
         devices,
         tracker,
         runs,
+        setup: setup::Setup::new(data),
     };
     let live = Router::new()
         .route("/status", get(status))
         .merge(home::routes())
+        .route("/setup", get(setup::page))
+        .route("/setup/json", get(setup::as_json))
+        .route("/setup/run", post(setup::run))
         .with_state(apps.clone());
     let mcp = Router::new()
         .route("/mcp", post(mcp::serve))

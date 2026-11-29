@@ -312,6 +312,7 @@ const DRAWER: [(&str, Links); 4] = [
             ("labels", "[~]", "labels"),
             ("templates", "[~]", "templates"),
             ("settings", "[~]", "settings"),
+            ("setup", "[~]", "setup"),
         ],
     ),
 ];

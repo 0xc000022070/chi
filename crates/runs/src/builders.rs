@@ -2,7 +2,7 @@ use std::{ffi::OsString, path::PathBuf, process::Stdio, time::Duration};
 
 use serde::Deserialize;
 
-const PROBE: &str = r#"if [ "$(uname -s)" = Darwin ]; then
+pub(crate) const PROBE: &str = r#"if [ "$(uname -s)" = Darwin ]; then
   cores=$(/usr/sbin/sysctl -n hw.ncpu)
   load=$(/usr/sbin/sysctl -n vm.loadavg | awk '{print $2}')
   free_mb=$(vm_stat | awk '/page size of/ {size=$8} /Pages (free|inactive|speculative)/ {gsub("\\.", "", $NF); pages+=$NF} END {print int(pages*size/1048576)}')
@@ -33,6 +33,12 @@ pub(crate) fn from_env() -> Result<Vec<Builder>, String> {
     let builders: Vec<Builder> =
         serde_json::from_str(&text).map_err(|e| format!("CHI_BUILDERS: {e}"))?;
     for builder in &builders {
+        if builder.name == crate::LOCAL {
+            return Err(format!(
+                "CHI_BUILDERS: {} is chi's own host and never builds; remove it",
+                crate::LOCAL
+            ));
+        }
         let system = builder
             .system
             .split_once('-')
@@ -139,7 +145,7 @@ pub(crate) struct Probe {
     game: bool,
 }
 
-fn parse(text: &str) -> Option<Probe> {
+pub(crate) fn parse(text: &str) -> Option<Probe> {
     let line = text
         .lines()
         .find_map(|line| line.strip_prefix("chi-probe "))?;
@@ -154,6 +160,19 @@ fn parse(text: &str) -> Option<Probe> {
         free_mb: field("free_mb")?,
         game: field("game")? != 0.0,
     })
+}
+
+impl std::fmt::Display for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "load {} on {} cores, {} MB free{}",
+            self.load,
+            self.cores,
+            self.free_mb,
+            if self.game { ", a game is running" } else { "" }
+        )
+    }
 }
 
 pub(crate) async fn probe(ssh: &Ssh, builder: &Builder) -> Option<Probe> {

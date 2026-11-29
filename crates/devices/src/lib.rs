@@ -481,6 +481,21 @@ impl Devices {
         }
     }
 
+    pub async fn phone_check(&self) -> shell::Check {
+        let outcome = match phone::list(&self.phone).await {
+            Ok(listed) => Ok(format!(
+                "lists {} devices, {} running",
+                listed.len(),
+                listed.iter().filter(|device| device.running()).count()
+            )),
+            Err(error) => Err((
+                error,
+                "add phone to services.chi.extraPackages or set CHI_PHONE".to_owned(),
+            )),
+        };
+        shell::Check::new("devices", "phone", outcome)
+    }
+
     async fn refresh(&self) {
         let Ok(_one_at_a_time) = self.refreshing.try_lock() else {
             return;

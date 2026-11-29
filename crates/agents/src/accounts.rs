@@ -133,7 +133,7 @@ pub(crate) fn tunnel(headers: &HeaderMap) -> bool {
     headers.contains_key("cf-connecting-ip") || headers.contains_key("cf-ray")
 }
 
-fn same_origin(headers: &HeaderMap) -> bool {
+pub fn same_origin(headers: &HeaderMap) -> bool {
     let text = |name| {
         headers
             .get(name)
@@ -258,6 +258,28 @@ impl Agents {
             self.account_event(ctx, kind, agent, &format!("refused: {reason}"));
         }
         gate
+    }
+
+    pub async fn account_checks(&self) -> Vec<shell::Check> {
+        let mut checks = Vec::new();
+        for (agent, _) in crate::AGENTS {
+            let outcome = match self.account_status(agent).await {
+                (true, label) => Ok(["logged in", &label].join(" ").trim_end().to_owned()),
+                (false, label) if label == "status unavailable" => Err((
+                    format!("{} does not run", self.cli(agent).display()),
+                    format!(
+                        "add {agent} to services.chi.agents or set CHI_{}",
+                        agent.to_uppercase()
+                    ),
+                )),
+                (false, _) => Err((
+                    "not logged in".to_owned(),
+                    "log in on agents/accounts".to_owned(),
+                )),
+            };
+            checks.push(shell::Check::new("agents", agent, outcome));
+        }
+        checks
     }
 
     pub(crate) async fn account_status(&self, agent: &str) -> (bool, String) {

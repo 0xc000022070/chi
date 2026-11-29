@@ -35,7 +35,7 @@ pub use ui::SEARCH_HELP;
 const MAX_CHUNK: u64 = 90 * 1024 * 1024;
 const MAX_ARTIFACT: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ARTIFACTS_PER_BUILD: usize = 10;
-const KEPT_BUILDS_WITH_FILES: i64 = 20;
+pub const KEPT_BUILDS_WITH_FILES: i64 = 20;
 const STALE_UPLOAD: i64 = 86_400;
 const PART: &str = ".part";
 

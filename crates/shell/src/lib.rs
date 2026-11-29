@@ -260,6 +260,39 @@ pub struct HookResult {
     pub output: String,
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct Check {
+    pub group: String,
+    pub name: String,
+    pub status: &'static str,
+    pub reason: String,
+    pub fix: String,
+}
+
+impl Check {
+    pub fn new(group: &str, name: &str, outcome: Result<String, (String, String)>) -> Self {
+        let (status, reason, fix) = match outcome {
+            Ok(reason) => ("pass", reason, String::new()),
+            Err((reason, fix)) => ("fail", reason, fix),
+        };
+        Self {
+            group: group.to_owned(),
+            name: name.to_owned(),
+            status,
+            reason,
+            fix,
+        }
+    }
+
+    pub fn info(group: &str, name: &str, reason: String, fix: &str) -> Self {
+        Self {
+            status: "info",
+            fix: fix.to_owned(),
+            ..Self::new(group, name, Ok(reason))
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Shell {
     db: Db,
@@ -325,6 +358,10 @@ impl Shell {
             live: tokio::sync::broadcast::channel(256).0,
             events: tokio::sync::broadcast::channel(256).0,
         })
+    }
+
+    pub fn hooks(&self) -> &[PathBuf] {
+        &self.hooks
     }
 
     pub fn publish(&self, org_id: i64, topic: &str) {

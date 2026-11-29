@@ -25,6 +25,7 @@ jobs:
           ANDROID_JKS: ${{ secrets.ANDROID_JKS }}
           ANDROID_PASS: ${{ secrets.ANDROID_PASS }}
           CHI_KEYS: ${{ runner.temp }}/keys
+          CHI_URL: ${{ vars.CHI_URL }}
         run: |
           mkdir -p "$CHI_KEYS"
           base64 -d <<<"$ANDROID_JKS" > "$CHI_KEYS/android.jks"

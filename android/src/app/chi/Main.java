@@ -40,8 +40,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 public final class Main extends Activity {
-    private static final String HOST = "chi.nshard.com";
-    private static final String HOME = "https://" + HOST;
+    private static final String HOME = Host.URL;
+    private static final String HOST = Uri.parse(HOME).getHost();
     private static final String[] TABS = {"", "activity", "inbox", "search"};
     private static final String[] NAMES = {"home", "activity", "inbox", "search"};
     private static final String[] GLYPHS = {"[^]", "[:]", "[@]", "[?]"};

@@ -365,6 +365,10 @@ impl Tracker {
             .ok_or_else(Failure::not_found)
     }
 
+    pub fn has_github_secret(&self) -> bool {
+        self.github_secret.is_some()
+    }
+
     pub async fn list(
         &self,
         ctx: &Ctx,

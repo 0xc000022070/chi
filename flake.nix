@@ -9,10 +9,22 @@
   }: let
     systems = nixpkgs.lib.genAttrs ["aarch64-linux" "x86_64-linux"];
     pkgsFor = system: nixpkgs.legacyPackages.${system};
+    chi = import ./nix/chi.nix {
+      pkgs = import nixpkgs {
+        system = "x86_64-linux";
+        config = {
+          allowUnfree = true;
+          android_sdk.accept_license = true;
+        };
+      };
+      src = self;
+    };
   in {
-    packages = systems (system: {
+    inherit (chi) pipelines routines recipes;
+
+    packages = nixpkgs.lib.recursiveUpdate (systems (system: {
       default = (pkgsFor system).callPackage ./package.nix {};
-    });
+    })) {x86_64-linux = chi.packages;};
 
     lib.pipeline = import ./nix/pipeline.nix;
 
@@ -34,7 +46,7 @@
 
     formatter = systems (system: (pkgsFor system).alejandra);
 
-    checks = systems (system: let
+    checks = nixpkgs.lib.recursiveUpdate {x86_64-linux.pipeline-android = chi.check;} (systems (system: let
       pkgs = pkgsFor system;
       pipeline = self.lib.pipeline pkgs;
       notes = pipeline.mkPipeline {steps = [(pipeline.steps.notesFormat {})];};
@@ -133,6 +145,6 @@
           assert rows.strip() == "build main push", rows
         '';
       };
-    });
+    }));
   };
 }

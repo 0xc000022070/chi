@@ -3,6 +3,7 @@ mod dispatch;
 mod github;
 mod recipe;
 mod routine;
+mod setup;
 mod source;
 mod triggers;
 mod ui;

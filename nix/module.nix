@@ -131,7 +131,7 @@ in {
       wantedBy = ["multi-user.target"];
       after = ["network-online.target"];
       wants = ["network-online.target"];
-      path = [pkgs.bubblewrap config.nix.package pkgs.git pkgs.openssh pkgs.gnutar pkgs.util-linux] ++ cfg.agents ++ cfg.extraPackages;
+      path = [pkgs.bubblewrap config.nix.package pkgs.git pkgs.openssh pkgs.openssl pkgs.gnutar pkgs.util-linux] ++ cfg.agents ++ cfg.extraPackages;
       environment = {
         CHI_URL = cfg.url;
         CHI_LISTEN = cfg.listen;
