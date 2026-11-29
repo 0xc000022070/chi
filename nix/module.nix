@@ -51,7 +51,52 @@ in {
       type = types.attrsOf types.path;
       default = {};
       example = {"acme.app.gdrive-account" = "/run/secrets/gdrive.tar";};
-      description = "Pipeline secrets, named <org>.<repo>.<secret>, handed over with systemd LoadCredential.";
+      description = ''
+        Pipeline secrets, named <owner>.<repo>.<env>.<secret> (the GitHub owner, or the chi org
+        slug), or <owner>.<repo>.<secret> for every env, handed over with systemd LoadCredential.
+      '';
+    };
+    builders = mkOption {
+      type = types.listOf (types.submodule {
+        options = {
+          name = mkOption {
+            type = types.str;
+            example = "nyx";
+          };
+          ssh = mkOption {
+            type = types.str;
+            example = "ssh://chi-builder@nyx:357";
+            description = "ssh destination; nothing of chi is installed there.";
+          };
+          system = mkOption {
+            type = types.str;
+            example = "x86_64-linux";
+          };
+          nix = mkOption {
+            type = types.str;
+            example = "/run/current-system/sw/bin/nix";
+            description = "Absolute path of nix on the builder; its login shell is never used.";
+          };
+          probe = mkOption {
+            type = types.str;
+            default = "";
+            description = "sh script printing `chi-probe load= cores= free_mb= game=`; empty uses chi's own.";
+          };
+        };
+      });
+      default = [];
+      description = "Machines that run pipelines and recipes over ssh, the first one preferred while idle.";
+    };
+    sshKeyFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "Private key chi uses to reach the builders.";
+    };
+    knownHosts = mkOption {
+      type = types.lines;
+      default = "";
+      example = "[nyx]:357 ssh-ed25519 AAAA...";
+      description = "known_hosts lines of the builders; chi refuses hosts not listed here when set.";
     };
     agents = mkOption {
       type = types.listOf types.package;
@@ -86,7 +131,7 @@ in {
       wantedBy = ["multi-user.target"];
       after = ["network-online.target"];
       wants = ["network-online.target"];
-      path = [pkgs.bubblewrap config.nix.package pkgs.git] ++ cfg.agents ++ cfg.extraPackages;
+      path = [pkgs.bubblewrap config.nix.package pkgs.git pkgs.openssh pkgs.gnutar] ++ cfg.agents ++ cfg.extraPackages;
       environment = {
         CHI_URL = cfg.url;
         CHI_LISTEN = cfg.listen;
@@ -94,6 +139,8 @@ in {
         CHI_AGENT_SLOTS = toString cfg.agentSlots;
         HOME = "/var/lib/chi/home";
         CHI_HOOKS = lib.mkIf (cfg.hooks != {}) (toString (pkgs.linkFarm "chi-hooks" cfg.hooks));
+        CHI_BUILDERS = lib.mkIf (cfg.builders != []) (builtins.toJSON cfg.builders);
+        CHI_KNOWN_HOSTS = lib.mkIf (cfg.knownHosts != "") (toString (pkgs.writeText "chi-known-hosts" cfg.knownHosts));
       };
       serviceConfig = {
         ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p /var/lib/chi/home";
@@ -101,7 +148,8 @@ in {
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
         LoadCredential =
           lib.mapAttrsToList (name: path: "${name}:${path}") cfg.credentials
-          ++ lib.optional (cfg.githubSecretFile != null) "github-secret:${cfg.githubSecretFile}";
+          ++ lib.optional (cfg.githubSecretFile != null) "github-secret:${cfg.githubSecretFile}"
+          ++ lib.optional (cfg.sshKeyFile != null) "ssh-key:${cfg.sshKeyFile}";
         DynamicUser = true;
         StateDirectory = "chi";
         StateDirectoryMode = "0700";

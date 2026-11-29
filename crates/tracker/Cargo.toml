@@ -9,6 +9,7 @@ axum.workspace = true
 bugs.workspace = true
 maud.workspace = true
 rusqlite.workspace = true
+runs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

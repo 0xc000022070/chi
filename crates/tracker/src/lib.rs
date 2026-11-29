@@ -16,8 +16,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use shell::{Ctx, Db, Failure, Person, Role, Shell, identifiers, secret};
 
-pub use linear::import as import_linear;
 pub use feed::SCOPES;
+pub use linear::import as import_linear;
 pub use mcp::tools;
 pub use store::Issue;
 use store::{Saved, atomic};
@@ -45,6 +45,7 @@ pub struct Tracker {
     shell: Shell,
     agents: Agents,
     bugs: Bugs,
+    runs: runs::Runs,
     files: Arc<PathBuf>,
     github_secret: Option<Arc<str>>,
 }
@@ -270,7 +271,13 @@ fn describe(field: &str, old: &str, new: &str) -> String {
 }
 
 impl Tracker {
-    pub fn open(data: &FsPath, shell: Shell, agents: Agents, bugs: Bugs) -> Result<Self, String> {
+    pub fn open(
+        data: &FsPath,
+        shell: Shell,
+        agents: Agents,
+        bugs: Bugs,
+        runs: runs::Runs,
+    ) -> Result<Self, String> {
         let db = Db::open(&data.join("tracker.db"), include_str!("schema.sql"))
             .map_err(|e| e.to_string())?;
         let files = data.join("tracker").join("files");
@@ -289,6 +296,7 @@ impl Tracker {
             shell,
             agents,
             bugs,
+            runs,
             files: Arc::new(files),
             github_secret,
         };

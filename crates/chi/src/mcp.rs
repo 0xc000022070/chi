@@ -71,6 +71,20 @@ fn tools() -> Value {
             true
         ),
         tool(
+            "list_runs",
+            "Runs of builds and recipes on the builders, newest first, with status, builder and the build they made.",
+            json!({ "limit": limit }),
+            &[],
+            true,
+        ),
+        tool(
+            "get_run",
+            "One run with the tail of its log.",
+            json!({ "id": id }),
+            &["id"],
+            true
+        ),
+        tool(
             "run_agent",
             "Asks the claude or codex CLI a question: text in, text out, no tools. Waits for the answer unless wait is false. Maintainers only.",
             json!({
@@ -138,13 +152,24 @@ async fn run(apps: &Apps, orgs: &[Ctx], name: &str, args: &Value) -> Result<Valu
         "run_agent" => apps.agents.ask(ctx, args, "mcp").await,
         "list_agent_jobs" => apps.agents.jobs_json(ctx, text("status"), limit).await,
         "get_agent_job" => apps.agents.one_job_json(ctx, id()?).await,
-        _ => apps
-            .tracker
-            .call(ctx, name, args)
-            .await
-            .ok_or_else(|| format!("unknown tool {name}"))?,
+        _ => other(apps, ctx, name, args).await?,
     };
     found.map_err(|failure| failure.1)
+}
+
+async fn other(
+    apps: &Apps,
+    ctx: &Ctx,
+    name: &str,
+    args: &Value,
+) -> Result<Result<Value, shell::Failure>, String> {
+    if let Some(found) = apps.runs.call(ctx, name, args).await {
+        return Ok(found);
+    }
+    apps.tracker
+        .call(ctx, name, args)
+        .await
+        .ok_or_else(|| format!("unknown tool {name}"))
 }
 
 /// Streamable HTTP transport without streams: every request gets one JSON answer.

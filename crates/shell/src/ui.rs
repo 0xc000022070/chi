@@ -301,6 +301,7 @@ const DRAWER: [(&str, Links); 4] = [
         &[
             ("bugs", "[!]", "bugs"),
             ("builds", "[#]", "builds"),
+            ("runs", "[>]", "runs"),
             ("agents", "[*]", "agents"),
         ],
     ),

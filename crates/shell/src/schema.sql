@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS repos (
   pipeline TEXT NOT NULL DEFAULT '',
   UNIQUE (org_id, name)
 );
+CREATE TABLE IF NOT EXISTS run_tokens (
+  token_hash TEXT PRIMARY KEY,
+  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS clients (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

@@ -394,7 +394,7 @@ async fn build(
                 }
             }
             (pipeline(&extras, repo.as_ref().map_or("", |repo| repo.url.as_str())))
-            @if ctx.role >= Role::Maintainer && build.status == "finished" && repo.as_ref().is_some_and(|repo| !repo.pipeline.is_empty()) {
+            @if ctx.role >= Role::Maintainer && build.status == "finished" && repo.as_ref().is_some_and(|repo| crate::pipeline::steps_of(&build, repo).is_some()) {
                 form method="post" action={ (BASE) "/" (id) "/pipeline" } { button { "run pipeline again" } }
             }
             (published(&deliveries))

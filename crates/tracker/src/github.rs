@@ -86,20 +86,18 @@ async fn webhook(
     let event: Value =
         serde_json::from_slice(&body).map_err(|e| Failure::bad_request(&e.to_string()))?;
     let url = event["repository"]["html_url"].as_str().unwrap_or("");
-    let orgs: Vec<i64> = tracker
-        .shell
-        .repos_by_url(url)
-        .await?
-        .into_iter()
-        .map(|repo| repo.org_id)
-        .collect();
-    let linked = match header("x-github-event") {
-        "pull_request" => pull_request(&tracker, &orgs, &event, url).await?,
-        "push" => push(&tracker, &orgs, &event, url).await?,
+    let repos = tracker.shell.repos_by_url(url).await?;
+    let orgs: Vec<i64> = repos.iter().map(|repo| repo.org_id).collect();
+    let (linked, runs) = match header("x-github-event") {
+        "pull_request" => (pull_request(&tracker, &orgs, &event, url).await?, 0),
+        "push" => (
+            push(&tracker, &orgs, &event, url).await?,
+            tracker.runs.pushed(&repos, &event).await?,
+        ),
         // ignored: other events link nothing
-        _ => 0,
+        _ => (0, 0),
     };
-    Ok(Json(json!({ "linked": linked })))
+    Ok(Json(json!({ "linked": linked, "runs": runs })))
 }
 
 async fn pull_request(

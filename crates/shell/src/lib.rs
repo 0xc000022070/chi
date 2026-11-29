@@ -395,6 +395,29 @@ impl Shell {
             .await
     }
 
+    pub async fn run_token(&self, repo_id: i64, ttl: i64) -> Result<String, Failure> {
+        let token = secret();
+        let hash = sha256_hex(token.as_bytes());
+        self.db
+            .call(move |conn| {
+                conn.execute("DELETE FROM run_tokens WHERE expires_at <= ?1", [now()])?;
+                conn.execute(
+                    "INSERT INTO run_tokens (token_hash, repo_id, expires_at) VALUES (?1, ?2, ?3)",
+                    (hash, repo_id, now() + ttl),
+                )
+            })
+            .await?;
+        Ok(token)
+    }
+
+    pub async fn revoke_run_token(&self, token: &str) -> Result<(), Failure> {
+        let hash = sha256_hex(token.as_bytes());
+        self.db
+            .call(move |conn| conn.execute("DELETE FROM run_tokens WHERE token_hash = ?1", [hash]))
+            .await
+            .map(drop)
+    }
+
     pub async fn org_address(&self, org_id: i64) -> Result<Option<(String, String)>, Failure> {
         let org = self.db.call(move |conn| store::org(conn, org_id)).await?;
         Ok(org.map(|org| {
@@ -430,11 +453,17 @@ impl Shell {
         let (org_id, user_id) = (ctx.org_id, ctx.user_id);
         self.db
             .call(move |conn| {
-                conn.prepare("SELECT id, name, url FROM pins WHERE org_id = ?1 AND user_id = ?2 ORDER BY id")?
-                    .query_map((org_id, user_id), |row| {
-                        Ok(Pin { id: row.get(0)?, name: row.get(1)?, url: row.get(2)? })
-                    })?
-                    .collect()
+                conn.prepare(
+                    "SELECT id, name, url FROM pins WHERE org_id = ?1 AND user_id = ?2 ORDER BY id",
+                )?
+                .query_map((org_id, user_id), |row| {
+                    Ok(Pin {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        url: row.get(2)?,
+                    })
+                })?
+                .collect()
             })
             .await
     }

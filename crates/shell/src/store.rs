@@ -284,8 +284,9 @@ pub fn all_repos(conn: &Connection) -> Result<Vec<Repo>> {
 
 pub fn repo_by_token(conn: &Connection, token_hash: &str) -> Result<Option<Repo>> {
     conn.query_row(
-        "SELECT id, org_id, name, url, kind, pipeline FROM repos WHERE token_hash = ?1",
-        [token_hash],
+        "SELECT id, org_id, name, url, kind, pipeline FROM repos WHERE token_hash = ?1
+         OR id = (SELECT repo_id FROM run_tokens WHERE token_hash = ?1 AND expires_at > ?2)",
+        (token_hash, crate::now()),
         repo_row,
     )
     .optional()

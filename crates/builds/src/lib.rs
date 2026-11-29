@@ -28,6 +28,8 @@ use shell::{Db, Failure, Limiter, Repo, Shell, client_ip, now};
 use tokio::io::AsyncWriteExt;
 
 pub use client::push;
+pub use github::slug;
+pub use pipeline::{secret, secrets_dir};
 pub use ui::SEARCH_HELP;
 
 const MAX_CHUNK: u64 = 90 * 1024 * 1024;
@@ -62,9 +64,12 @@ struct Build {
     status: String,
     started_at: i64,
     finished_at: Option<i64>,
+    pipeline: String,
+    env: String,
+    steps: bool,
 }
 
-const BUILD_COLUMNS: &str = "id, org_id, repo_id, version, commit_sha, branch, tag, builder, status, started_at, finished_at";
+const BUILD_COLUMNS: &str = "id, org_id, repo_id, version, commit_sha, branch, tag, builder, status, started_at, finished_at, pipeline, env, steps";
 
 fn build_row(row: &rusqlite::Row) -> rusqlite::Result<Build> {
     Ok(Build {
@@ -79,6 +84,9 @@ fn build_row(row: &rusqlite::Row) -> rusqlite::Result<Build> {
         status: row.get(8)?,
         started_at: row.get(9)?,
         finished_at: row.get(10)?,
+        pipeline: row.get(11)?,
+        env: row.get(12)?,
+        steps: row.get(13)?,
     })
 }
 
@@ -145,6 +153,13 @@ impl Builds {
         updates::clear_partial(&updates_dir).map_err(|e| e.to_string())?;
         let db = Db::open(&data.join("builds.db"), include_str!("schema.sql"))
             .map_err(|e| e.to_string())?;
+        let conn = Connection::open(data.join("builds.db")).map_err(|e| e.to_string())?;
+        for column in ["pipeline", "env"] {
+            shell::add_column(&conn, "builds", column, "TEXT NOT NULL DEFAULT ''")
+                .map_err(|e| e.to_string())?;
+        }
+        shell::add_column(&conn, "builds", "steps", "INTEGER NOT NULL DEFAULT 0").map_err(|e| e.to_string())?;
+        drop(conn);
         let builds = Self {
             db,
             shell,
@@ -292,6 +307,8 @@ impl Builds {
             "branch": build.branch,
             "tag": build.tag,
             "builder": build.builder,
+            "pipeline": build.pipeline,
+            "env": build.env,
             "url": format!("{home}/builds/{build_id}"),
             "artifacts": files.iter().map(|file| json!({
                 "name": file.name,
@@ -328,6 +345,60 @@ impl Builds {
         Ok(())
     }
 
+    pub async fn store_run(&self, run: RunOutput, dir: PathBuf) -> Result<i64, Failure> {
+        let scan = dir.clone();
+        let (version, files) = tokio::task::spawn_blocking(move || outputs(&scan)).await??;
+        let version = version
+            .or_else(|| (!run.commit.is_empty()).then(|| run.commit.chars().take(7).collect()))
+            .unwrap_or_else(|| "unversioned".to_owned());
+        let tag = if run.env == "production" {
+            "release"
+        } else {
+            "prerelease"
+        };
+        let (org_id, repo_id, ok) = (run.repo.org_id, run.repo.id, run.ok);
+        let id = self
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO builds (org_id, repo_id, version, commit_sha, branch, tag, builder, status, started_at, finished_at, pipeline, env, steps)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    (
+                        org_id,
+                        repo_id,
+                        version,
+                        run.commit,
+                        run.branch,
+                        tag,
+                        run.builder,
+                        if ok { "uploading" } else { "failed" },
+                        now(),
+                        (!ok).then(now),
+                        run.pipeline,
+                        run.env,
+                        run.steps,
+                    ),
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .await?;
+        if !ok {
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+            self.deliver_in_background(id);
+            self.shell.publish(org_id, "builds");
+            return Ok(id);
+        }
+        let build_dir = self.build_dir(id);
+        tokio::fs::create_dir_all(&build_dir).await?;
+        for file in &files {
+            tokio::fs::rename(dir.join(&file.name), build_dir.join(&file.name)).await?;
+        }
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let build = self.build(id).await?.ok_or_else(Failure::not_found)?;
+        self.seal(build, files).await?;
+        Ok(id)
+    }
+
     fn deliver_in_background(&self, build_id: i64) {
         let builds = self.clone();
         tokio::spawn(async move {
@@ -339,6 +410,46 @@ impl Builds {
             }
         });
     }
+}
+
+pub struct RunOutput {
+    pub repo: Repo,
+    pub commit: String,
+    pub branch: String,
+    pub builder: String,
+    pub pipeline: String,
+    pub env: String,
+    pub steps: bool,
+    pub ok: bool,
+}
+
+fn outputs(dir: &FsPath) -> std::io::Result<(Option<String>, Vec<Artifact>)> {
+    let version = pipeline::read_capped(&dir.join("version"), 200)
+        .and_then(|text| text.lines().next().map(|line| line.trim().to_owned()))
+        .filter(|line| !line.is_empty());
+    let mut names: Vec<String> = std::fs::read_dir(dir)?
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.len() <= MAX_ARTIFACT)
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| safe_name(name) && name != "version")
+        .collect();
+    names.sort();
+    names.truncate(MAX_ARTIFACTS_PER_BUILD);
+    let mut files = Vec::new();
+    for name in names {
+        let path = dir.join(&name);
+        files.push(Artifact {
+            size: std::fs::metadata(&path)?.len() as i64,
+            sha256: file_sha256(&path)?,
+            name,
+        });
+    }
+    Ok((version, files))
 }
 
 #[derive(Deserialize)]
@@ -779,6 +890,22 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM builds", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, KEPT_BUILDS_WITH_FILES + 2);
+    }
+
+    #[test]
+    fn run_outputs_keep_plain_files_and_read_the_version_line() {
+        let dir = std::env::temp_dir().join(format!("chi-out-{}", shell::secret()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("app.apk"), b"abc").unwrap();
+        std::fs::write(dir.join(".hidden"), b"x").unwrap();
+        std::fs::write(dir.join("version"), "1.2+3\nignored\n").unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", dir.join("link.apk")).unwrap();
+        let (version, files) = outputs(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(version.as_deref(), Some("1.2+3"));
+        let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["app.apk"]);
+        assert_eq!(files[0].size, 3);
     }
 
     #[test]

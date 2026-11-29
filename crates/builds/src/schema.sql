@@ -9,7 +9,10 @@ CREATE TABLE IF NOT EXISTS builds (
   builder TEXT NOT NULL,
   status TEXT NOT NULL,
   started_at INTEGER NOT NULL,
-  finished_at INTEGER
+  finished_at INTEGER,
+  pipeline TEXT NOT NULL DEFAULT '',
+  env TEXT NOT NULL DEFAULT '',
+  steps INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS builds_listing ON builds (org_id, id);
 CREATE TABLE IF NOT EXISTS artifacts (

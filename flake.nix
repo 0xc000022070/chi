@@ -20,7 +20,7 @@
 
     templates.pipeline = {
       path = ./templates/pipeline;
-      description = "A repo flake exporting chi-pipeline";
+      description = "A repo flake exporting pipelines.default, its build program and its steps";
     };
 
     devShells = systems (system: let
@@ -38,6 +38,17 @@
       pkgs = pkgsFor system;
       pipeline = self.lib.pipeline pkgs;
       notes = pipeline.mkPipeline {steps = [(pipeline.steps.notesFormat {})];};
+      pushed = fork:
+        pkgs.writeText "push.json" (builtins.toJSON {
+          ref = "refs/heads/main";
+          after = "0123456789abcdef0123456789abcdef01234567";
+          deleted = false;
+          commits = [];
+          repository = {
+            html_url = "https://github.com/acme/app";
+            inherit fork;
+          };
+        });
     in {
       package = self.packages.${system}.default;
 
@@ -83,7 +94,17 @@
             url = "http://machine:8080";
             agents = [];
             githubSecretFile = pkgs.writeText "github-secret" "hush";
+            builders = [
+              {
+                name = "nyx";
+                ssh = "ssh://chi-builder@nyx:357";
+                system = "x86_64-linux";
+                nix = "/run/current-system/sw/bin/nix";
+              }
+            ];
+            knownHosts = "[nyx]:357 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHbuWzSc7tUlWfhyZgE3lHHNvdUwMyPE7OO6Q3R2Tm9P";
           };
+          environment.systemPackages = [pkgs.sqlite pkgs.openssl];
         };
         testScript = ''
           machine.wait_for_unit("chi.service")
@@ -93,6 +114,23 @@
           assert machine.succeed("chi-agent-login id -un").strip() == "chi"
           code = machine.succeed("curl -s -o /dev/null -w '%{http_code}' -X POST -d '{}' http://127.0.0.1:8080/api/github")
           assert code == "401", f"unsigned webhook answered {code}"
+
+          machine.succeed(
+            "sqlite3 /var/lib/chi/chi.db \"INSERT INTO orgs (id, slug, name) VALUES (7, 'acme', 'Acme');"
+            " INSERT INTO repos (org_id, name, url, token_hash) VALUES (7, 'app', 'https://github.com/acme/app', 'x');\""
+          )
+          def push(body):
+              sign = f"openssl dgst -sha256 -hmac hush {body} | sed 's/.* //'"
+              return machine.succeed(
+                  f"curl -sf -H 'X-GitHub-Event: push' -H \"X-Hub-Signature-256: sha256=$({sign})\""
+                  f" --data-binary @{body} http://127.0.0.1:8080/api/github"
+              )
+          answer = push("${pushed false}")
+          assert '"runs":1' in answer, answer
+          answer = push("${pushed true}")
+          assert '"runs":0' in answer, answer
+          rows = machine.succeed("sqlite3 /var/lib/chi/runs.db \"SELECT kind || ' ' || branch || ' ' || trigger FROM runs\"")
+          assert rows.strip() == "build main push", rows
         '';
       };
     });

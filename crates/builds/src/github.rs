@@ -32,7 +32,7 @@ impl Release {
     }
 }
 
-fn slug(url: &str) -> Option<String> {
+pub fn slug(url: &str) -> Option<String> {
     let path = shell::same_repo(url);
     let path = path.strip_prefix("github.com/")?;
     let mut parts = path.split('/');

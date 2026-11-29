@@ -20,6 +20,9 @@ serve reads its settings from the environment:
   CHI_CLAUDE, CHI_CODEX  agent CLIs (default: claude and codex from PATH)
   CHI_AGENT_SLOTS        agent jobs run at once (default 2)
   CHI_GITHUB_SECRET      GitHub webhook secret for POST /api/github (or the github-secret credential)
+  CHI_BUILDERS           JSON list of ssh builders: [{name, ssh, system, nix, probe?}], first preferred
+  CHI_KNOWN_HOSTS        known_hosts file for the builders (the ssh-key credential is the identity)
+  CHI_SSH, CHI_NIX       ssh and nix programs (default: from PATH)
 
 passwd reads the new password from stdin, uses CHI_DATA and signs the user out everywhere
 import-linear copies a Linear workspace into the org using LINEAR_API_KEY and CHI_DATA; run it again to update";
@@ -47,6 +50,7 @@ struct Apps {
     builds: builds::Builds,
     agents: agents::Agents,
     tracker: tracker::Tracker,
+    runs: runs::Runs,
 }
 
 async fn status(
@@ -71,7 +75,14 @@ async fn serve() -> Result<(), String> {
     let bugs = bugs::Bugs::open(&data, shell.clone())?;
     let agents = agents::Agents::open(&data, shell.clone())?;
     let builds = builds::Builds::open(&data, shell.clone(), agents.clone())?;
-    let tracker = tracker::Tracker::open(&data, shell.clone(), agents.clone(), bugs.clone())?;
+    let runs = runs::Runs::open(&data, shell.clone(), builds.clone())?;
+    let tracker = tracker::Tracker::open(
+        &data,
+        shell.clone(),
+        agents.clone(),
+        bugs.clone(),
+        runs.clone(),
+    )?;
     shell.bootstrap().await.map_err(|failure| failure.1)?;
 
     let apps = Apps {
@@ -80,6 +91,7 @@ async fn serve() -> Result<(), String> {
         builds,
         agents,
         tracker,
+        runs,
     };
     let live = Router::new()
         .route("/status", get(status))
@@ -95,6 +107,7 @@ async fn serve() -> Result<(), String> {
             .merge(apps.builds.ui())
             .merge(apps.agents.ui())
             .merge(apps.tracker.ui())
+            .merge(apps.runs.ui())
             .merge(live),
         apps.bugs
             .ingest()

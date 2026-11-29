@@ -35,13 +35,63 @@ impl Runner {
         Self {
             bwrap: program("CHI_BWRAP", "bwrap"),
             nix: program("CHI_NIX", "nix"),
-            secrets: std::env::var_os("CHI_SECRETS")
-                .or_else(|| std::env::var_os("CREDENTIALS_DIRECTORY"))
-                .map(PathBuf::from),
+            secrets: secrets_dir(),
             dir: data.join("runs"),
             one_at_a_time: tokio::sync::Mutex::new(()),
         }
     }
+}
+
+pub fn secrets_dir() -> Option<PathBuf> {
+    std::env::var_os("CHI_SECRETS")
+        .or_else(|| std::env::var_os("CREDENTIALS_DIRECTORY"))
+        .map(PathBuf::from)
+}
+
+pub fn secret(
+    dir: Option<&Path>,
+    repo: &Repo,
+    org: &str,
+    env: &str,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let ours = format!("{org}.{}", repo.name);
+    let owner = crate::slug(&repo.url).map(|slug| slug.replace('/', "."));
+    let mut names: Vec<String> = owner
+        .iter()
+        .chain([&ours])
+        .filter(|_| !env.is_empty())
+        .map(|prefix| format!("{prefix}.{env}.{name}"))
+        .collect();
+    names.dedup();
+    names.push(format!("{ours}.{name}"));
+    dir.and_then(|dir| {
+        names
+            .iter()
+            .map(|file| dir.join(file))
+            .find(|path| path.is_file())
+    })
+    .ok_or_else(|| {
+        format!(
+            "secret {name} is missing: put it in the chi host's secrets as {}",
+            names[0]
+        )
+    })
+}
+
+pub(crate) fn steps_of(build: &Build, repo: &Repo) -> Option<(String, String)> {
+    let name = match (build.pipeline.as_str(), repo.pipeline.is_empty()) {
+        ("", true) => return None,
+        ("", false) => "default",
+        (name, _) if build.steps => name,
+        _ => return None,
+    };
+    let flake = if repo.pipeline.is_empty() {
+        format!("github:{}/{}", crate::slug(&repo.url)?, build.commit)
+    } else {
+        repo.pipeline.replace("{rev}", &build.commit)
+    };
+    Some((flake, name.to_owned()))
 }
 
 #[derive(Deserialize)]
@@ -219,7 +269,7 @@ fn parse_links(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn read_capped(path: &Path, max: u64) -> Option<String> {
+pub(crate) fn read_capped(path: &Path, max: u64) -> Option<String> {
     use std::io::Read;
     if !std::fs::symlink_metadata(path).ok()?.is_file() {
         return None;
@@ -349,16 +399,13 @@ impl Builds {
         else {
             return Ok(());
         };
-        let Some(repo) = self
-            .shell
-            .repo(build.org_id, build.repo_id)
-            .await?
-            .filter(|repo| !repo.pipeline.is_empty())
-        else {
+        let Some(repo) = self.shell.repo(build.org_id, build.repo_id).await? else {
+            return Ok(());
+        };
+        let Some((flake, name)) = steps_of(&build, &repo) else {
             return Ok(());
         };
         let _one_at_a_time = self.runner.one_at_a_time.lock().await;
-        let flake = repo.pipeline.replace("{rev}", &build.commit);
         let logged = flake.clone();
         let run_id = self
             .db
@@ -369,10 +416,13 @@ impl Builds {
             .await?;
         self.shell.publish(build.org_id, "builds");
         let run_dir = self.runner.dir.join(run_id.to_string());
-        let outcome = if repo.pipeline.contains("{rev}") && build.commit.is_empty() {
-            Err("the pipeline flake pins {rev} but the build has no commit".to_owned())
+        let outcome = if (repo.pipeline.is_empty() || repo.pipeline.contains("{rev}"))
+            && build.commit.is_empty()
+        {
+            Err("the pipeline flake pins the commit but the build has none".to_owned())
         } else {
-            self.execute(run_id, &run_dir, &build, &repo, &flake).await
+            self.execute(run_id, &run_dir, &build, &repo, &flake, &name)
+                .await
         };
         let _ = tokio::fs::remove_dir_all(&run_dir).await;
         let (status, error) = match outcome {
@@ -389,7 +439,11 @@ impl Builds {
         Ok(())
     }
 
-    async fn realize(&self, flake: &str) -> Result<PathBuf, String> {
+    async fn realize(&self, flake: &str, name: &str) -> Result<PathBuf, String> {
+        let target = format!(
+            "{flake}#packages.{}-linux.\"pipeline-{name}-steps\"",
+            std::env::consts::ARCH
+        );
         let mut command = tokio::process::Command::new(&self.runner.bwrap);
         command
             .args([
@@ -444,7 +498,7 @@ impl Builds {
                 "--no-link",
                 "--print-out-paths",
             ])
-            .arg(format!("{flake}#chi-pipeline"))
+            .arg(&target)
             .stdin(Stdio::null())
             .kill_on_drop(true);
         let built = tokio::time::timeout(Duration::from_secs(REALIZE_TIMEOUT), command.output())
@@ -454,7 +508,7 @@ impl Builds {
         if !built.status.success() {
             let stderr = String::from_utf8_lossy(&built.stderr);
             return Err(format!(
-                "nix build {flake}#chi-pipeline failed:\n{}",
+                "nix build {target} failed:\n{}",
                 stderr
                     .lines()
                     .rev()
@@ -534,8 +588,9 @@ impl Builds {
         build: &Build,
         repo: &Repo,
         flake: &str,
+        name: &str,
     ) -> Result<(), String> {
-        let out = self.realize(flake).await?;
+        let out = self.realize(flake, name).await?;
         let manifest = Manifest::parse(
             &tokio::fs::read_to_string(out.join("pipeline.json"))
                 .await
@@ -649,21 +704,14 @@ impl Builds {
         &self,
         repo: &Repo,
         org: &str,
+        env: &str,
         step: &Step,
     ) -> Result<Vec<(String, PathBuf)>, String> {
         step.secrets
             .iter()
             .map(|name| {
-                let file = format!("{org}.{}.{name}", repo.name);
-                let path = self
-                    .runner
-                    .secrets
-                    .as_ref()
-                    .map(|dir| dir.join(&file))
-                    .filter(|path| path.is_file());
-                path.map(|path| (name.clone(), path)).ok_or_else(|| {
-                    format!("secret {name} is missing: put it in the chi host's secrets as {file}")
-                })
+                secret(self.runner.secrets.as_deref(), repo, org, env, name)
+                    .map(|path| (name.clone(), path))
             })
             .collect()
     }
@@ -689,7 +737,7 @@ impl Builds {
             .flatten()
             .map(|(slug, _)| slug)
             .unwrap_or_default();
-        let secrets = match self.secrets(repo, &org, step) {
+        let secrets = match self.secrets(repo, &org, &build.env, step) {
             Ok(secrets) => secrets,
             Err(error) => return (false, error),
         };
@@ -791,6 +839,34 @@ mod tests {
         assert_eq!(read_capped(&dir.join("plain"), 10).as_deref(), Some("ok"));
         assert_eq!(read_capped(&dir.join("link"), 10), None);
         assert_eq!(read_capped(&dir.join("fifo"), 10), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn secrets_prefer_the_github_owner_and_env_then_fall_back() {
+        let dir = std::env::temp_dir().join(format!("chi-secrets-{}", shell::secret()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = Repo {
+            id: 1,
+            org_id: 1,
+            name: "app".to_owned(),
+            url: "https://github.com/Owner/app".to_owned(),
+            kind: String::new(),
+            pipeline: String::new(),
+        };
+        let found = |env: &str| secret(Some(&dir), &repo, "acme", env, "key");
+        assert!(
+            found("staging")
+                .unwrap_err()
+                .contains("owner.app.staging.key")
+        );
+        std::fs::write(dir.join("acme.app.key"), "old").unwrap();
+        assert_eq!(found("staging").unwrap(), dir.join("acme.app.key"));
+        std::fs::write(dir.join("acme.app.staging.key"), "ours").unwrap();
+        assert_eq!(found("staging").unwrap(), dir.join("acme.app.staging.key"));
+        std::fs::write(dir.join("owner.app.staging.key"), "github").unwrap();
+        assert_eq!(found("staging").unwrap(), dir.join("owner.app.staging.key"));
+        assert_eq!(found("").unwrap(), dir.join("acme.app.key"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

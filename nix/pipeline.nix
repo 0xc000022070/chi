@@ -51,7 +51,7 @@ pkgs: let
 in rec {
   mkPipeline = {
     steps,
-    name ? "chi-pipeline",
+    name ? "pipeline-steps",
   }: let
     all = lib.flatten steps;
     runs = lib.filter (step: !(step ? agent)) all;
