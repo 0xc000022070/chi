@@ -1,3 +1,4 @@
+mod accounts;
 mod run;
 mod ui;
 
@@ -36,6 +37,7 @@ pub struct Agents {
     running: Arc<Mutex<HashMap<i64, oneshot::Sender<()>>>>,
     clis: Arc<HashMap<&'static str, PathBuf>>,
     bwrap: Option<Arc<PathBuf>>,
+    accounts: accounts::Accounts,
 }
 
 pub struct Request {
@@ -181,6 +183,7 @@ impl Agents {
                 Some(path) if path.is_empty() => None,
                 Some(path) => Some(Arc::new(PathBuf::from(path))),
             },
+            accounts: accounts::Accounts::new(accounts::LOGIN_TTL),
         };
         let interrupted = agents.clone();
         tokio::spawn(async move {

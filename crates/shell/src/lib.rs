@@ -29,6 +29,7 @@ pub use markdown::{autolink, identifiers, markdown};
 pub use oauth::bearer;
 pub use store::{Person, Repo};
 pub use ui::{glyph, org_page, repo_glyph};
+pub use web::session_hash;
 
 #[derive(Debug)]
 pub struct Failure(pub StatusCode, pub String);

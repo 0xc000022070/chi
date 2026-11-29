@@ -109,6 +109,9 @@ fn sandbox(dir: &Path, cli: &Path) -> Vec<std::ffi::OsString> {
         "/dev",
         "--tmpfs",
         "/tmp",
+        "--setenv",
+        "SHELL",
+        "/bin/sh",
     ]
     .map(Into::into)
     .into();
@@ -199,14 +202,75 @@ async fn execute(
     ))
 }
 
+fn scratch(name: &str) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("chi-{name}-{}", shell::secret()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+pub async fn account(
+    bwrap: Option<&Path>,
+    cli: &Path,
+    args: &[&str],
+) -> Result<(bool, Vec<u8>, String), String> {
+    let dir = scratch("account")?;
+    let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(30),
+        execute(bwrap, cli, &dir, args, String::new()),
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let (ok, stdout, _, stderr) = outcome.map_err(|_| "timed out".to_owned())??;
+    Ok((ok, stdout, stderr))
+}
+
+pub fn interactive(
+    bwrap: Option<&Path>,
+    cli: &Path,
+    args: &[&str],
+) -> Result<(tokio::process::Child, std::path::PathBuf), String> {
+    let dir = scratch("login")?;
+    let line = std::iter::once(cli.to_string_lossy().into_owned())
+        .chain(args.iter().map(|arg| (*arg).to_owned()))
+        .map(|word| format!("'{}'", word.replace('\'', r"'\''")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut command = match bwrap {
+        Some(bwrap) => {
+            let mut command = Command::new(bwrap);
+            command.args(sandbox(&dir, Path::new("script")));
+            command
+        }
+        None => Command::new("script"),
+    };
+    let spawned = command
+        .args(["-qfe", "-E", "never", "-c"])
+        .arg(format!("stty cols 4000 rows 50; exec {line}"))
+        .arg("/dev/null")
+        .env("SHELL", "/bin/sh")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    match spawned {
+        Ok(child) => Ok((child, dir)),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(format!("script: {e}"))
+        }
+    }
+}
+
 pub async fn run(
     bwrap: Option<&Path>,
     cli: &Path,
     job: &Job,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<String, Stop> {
-    let dir = std::env::temp_dir().join(format!("chi-agent-{}-{}", job.id, shell::secret()));
-    std::fs::create_dir_all(&dir).map_err(|e| Stop::Failed(format!("{}: {e}", dir.display())))?;
+    let dir = scratch(&format!("agent-{}", job.id)).map_err(Stop::Failed)?;
     let (args, input) = invocation(job);
     let limit = Duration::from_secs(job.timeout.max(1).unsigned_abs());
     let outcome = tokio::select! {

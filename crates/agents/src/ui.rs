@@ -1,6 +1,7 @@
 use axum::{
     Extension, Form, Router,
     extract::{Path, Query, State},
+    http::HeaderMap,
     response::{Html, Redirect},
     routing::{get, post},
 };
@@ -8,7 +9,7 @@ use maud::html;
 use serde::Deserialize;
 use shell::{Ctx, Failure, Role, ago, org_page, utc};
 
-use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Request};
+use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Request, accounts};
 
 const BASE: &str = "agents";
 const TABS: [&str; 6] = ["", "queued", "running", "done", "failed", "cancelled"];
@@ -19,6 +20,10 @@ pub fn routes() -> Router<Agents> {
         .route("/{id}", get(job))
         .route("/{id}/cancel", post(cancel))
         .route("/{id}/retry", post(retry))
+        .route("/accounts", get(account_page))
+        .route("/accounts/{agent}/{action}", post(account_action))
+        .route("/accounts/session/{id}/code", post(account_code))
+        .route("/accounts/session/{id}/cancel", post(account_cancel))
 }
 
 impl Agents {
@@ -62,6 +67,7 @@ async fn jobs(
                     a href={ (BASE) "?status=" (tab) } aria-current=[(tab == status).then_some("page")] { (if tab.is_empty() { "all" } else { tab }) }
                 }
             }
+            @if ctx.role >= Role::Owner { p { a href={ (BASE) "/accounts" } { "agent accounts" } } }
             @if ctx.role >= Role::Maintainer {
                 details {
                     summary data-key="c" { "new job" }
@@ -197,6 +203,114 @@ async fn retry(
         })
         .await?;
     Ok(Redirect::to(&ctx.href(&format!("/{BASE}/{id}"))))
+}
+
+async fn account_page(
+    State(agents): State<Agents>,
+    Extension(ctx): Extension<Ctx>,
+    headers: HeaderMap,
+) -> Result<Html<String>, Failure> {
+    ctx.require(Role::Owner)?;
+    let (claude, codex) = tokio::join!(
+        agents.account_status("claude"),
+        agents.account_status("codex")
+    );
+    let login = agents.accounts.view(&ctx, &headers);
+    let tunnel = accounts::tunnel(&headers);
+    Ok(org_page(
+        &ctx,
+        "agent accounts",
+        html! {
+            h1 { "agent accounts" }
+            @if tunnel { p.error { (accounts::TUNNEL_REFUSED) } }
+            div data-live="accounts" {
+                @match &login {
+                    Some(Err(())) => p.dim { "Another sign-in is running an account login." },
+                    Some(Ok(view)) => {
+                        h2 { (view.agent) " login" }
+                        @if let Some(outcome) = &view.outcome {
+                            p { "Login " (outcome) "." }
+                        } @else {
+                            @if !view.url.is_empty() { p { "Open " a href=(view.url) target="_blank" rel="noopener noreferrer" { (view.url) } } }
+                            @if !view.code.is_empty() { p { "and enter the code " code { (view.code) } } }
+                            @if view.url.is_empty() && view.code.is_empty() { p.dim { "Waiting for the CLI..." } }
+                            @if view.awaiting_code {
+                                form method="post" action={ (BASE) "/accounts/session/" (view.id) "/code" } {
+                                    label { "code " input name="code" autocomplete="off" required; }
+                                    button { "submit" }
+                                }
+                            }
+                            form method="post" action={ (BASE) "/accounts/session/" (view.id) "/cancel" } { button { "cancel" } }
+                        }
+                    },
+                    None => {},
+                }
+                @for (name, (logged_in, label)) in [("claude", &claude), ("codex", &codex)] {
+                    h2 { (name) }
+                    p {
+                        @if *logged_in { "logged in" @if !label.is_empty() { " · " (label) } } @else { "not logged in" }
+                    }
+                    @if !tunnel {
+                        @let action = if *logged_in { "logout" } else { "login" };
+                        form method="post" action={ (BASE) "/accounts/" (name) "/" (action) } {
+                            label { "your password " input type="password" name="password" autocomplete="current-password" required; }
+                            button { (if *logged_in { "log out" } else { "log in" }) }
+                        }
+                    }
+                }
+            }
+        },
+    ))
+}
+
+#[derive(Deserialize)]
+struct Reauth {
+    password: String,
+}
+
+async fn account_action(
+    State(agents): State<Agents>,
+    Extension(ctx): Extension<Ctx>,
+    Path((agent, action)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<Reauth>,
+) -> Result<Redirect, Failure> {
+    match action.as_str() {
+        "login" => {
+            agents
+                .begin_login(&ctx, &headers, &agent, form.password)
+                .await?
+        }
+        "logout" => agents.logout(&ctx, &headers, &agent, form.password).await?,
+        _ => return Err(Failure::not_found()),
+    }
+    Ok(Redirect::to(&ctx.href(&format!("/{BASE}/accounts"))))
+}
+
+#[derive(Deserialize)]
+struct Code {
+    code: String,
+}
+
+async fn account_code(
+    State(agents): State<Agents>,
+    Extension(ctx): Extension<Ctx>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<Code>,
+) -> Result<Redirect, Failure> {
+    agents.login_code(&ctx, &headers, &id, &form.code).await?;
+    Ok(Redirect::to(&ctx.href(&format!("/{BASE}/accounts"))))
+}
+
+async fn account_cancel(
+    State(agents): State<Agents>,
+    Extension(ctx): Extension<Ctx>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Redirect, Failure> {
+    agents.login_cancel(&ctx, &headers, &id)?;
+    Ok(Redirect::to(&ctx.href(&format!("/{BASE}/accounts"))))
 }
 
 pub const SEARCH_HELP: &str = "agent: status:|is:queued|running|done|failed|cancelled by:requester source: model:";

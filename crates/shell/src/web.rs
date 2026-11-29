@@ -67,6 +67,10 @@ fn session_token(headers: &HeaderMap) -> Option<&str> {
         .find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
+pub fn session_hash(headers: &HeaderMap) -> Option<String> {
+    session_token(headers).map(|token| sha256_hex(token.as_bytes()))
+}
+
 pub(crate) fn hash_password(password: &str) -> Result<String, Failure> {
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).expect("os entropy");
@@ -87,6 +91,18 @@ pub(crate) fn password_matches(password: &str, hash: &str) -> bool {
 }
 
 impl Shell {
+    pub async fn password_ok(&self, ctx: &Ctx, password: String) -> Result<bool, Failure> {
+        let (user_id, email) = (ctx.user_id, ctx.email.clone());
+        let known = self
+            .db
+            .call(move |conn| store::password_hash(conn, &email))
+            .await?;
+        Ok(tokio::task::spawn_blocking(move || {
+            known.is_some_and(|(id, hash)| id == user_id && password_matches(&password, &hash))
+        })
+        .await?)
+    }
+
     pub fn router(&self, rooms: Router, api: Router) -> Router {
         let org_side = Router::new()
             .route("/pins", post(pin))

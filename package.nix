@@ -2,6 +2,7 @@
   lib,
   rustPlatform,
   sqlite,
+  util-linux,
 }:
 rustPlatform.buildRustPackage {
   pname = "chi";
@@ -12,5 +13,6 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ./Cargo.lock;
   buildInputs = [sqlite];
+  nativeCheckInputs = [util-linux];
   meta.mainProgram = "chi";
 }
