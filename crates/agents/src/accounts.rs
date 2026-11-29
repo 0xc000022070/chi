@@ -17,7 +17,6 @@ use crate::{Agents, run};
 
 pub(crate) const LOGIN_TTL: Duration = Duration::from_secs(300);
 const MAX_PROMPT: usize = 64 * 1024;
-pub(crate) const TUNNEL_REFUSED: &str = "account login and logout are refused through the public tunnel: open chi on its listen address instead, for example through an ssh port forward";
 
 #[derive(Clone)]
 pub(crate) struct Accounts {
@@ -129,10 +128,6 @@ pub(crate) fn command(agent: &str, action: &str) -> Option<&'static [&'static st
     })
 }
 
-pub(crate) fn tunnel(headers: &HeaderMap) -> bool {
-    headers.contains_key("cf-connecting-ip") || headers.contains_key("cf-ray")
-}
-
 pub fn same_origin(headers: &HeaderMap) -> bool {
     let text = |name| {
         headers
@@ -148,9 +143,6 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
 }
 
 fn check(ctx: &Ctx, headers: &HeaderMap) -> Result<String, Failure> {
-    if tunnel(headers) {
-        return Err(Failure::new(StatusCode::FORBIDDEN, TUNNEL_REFUSED));
-    }
     if !same_origin(headers) {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
@@ -613,7 +605,7 @@ mod tests {
 esac"#;
 
     #[test]
-    fn only_an_owner_on_the_same_origin_outside_the_tunnel_passes() {
+    fn only_an_owner_on_the_same_origin_passes() {
         let ctx = |role| Ctx {
             org_id: 1,
             org_name: String::new(),
@@ -625,14 +617,6 @@ esac"#;
         assert!(check(&ctx(Role::Owner), &headers("chi_session=a", &[])).is_ok());
         for role in [Role::Viewer, Role::Maintainer] {
             assert!(check(&ctx(role), &headers("chi_session=a", &[])).is_err());
-        }
-        for tunnelled in [("cf-ray", "x"), ("cf-connecting-ip", "1.2.3.4")] {
-            let Err(Failure(_, message)) =
-                check(&ctx(Role::Owner), &headers("chi_session=a", &[tunnelled]))
-            else {
-                panic!("a tunnelled request passed");
-            };
-            assert_eq!(message, TUNNEL_REFUSED);
         }
         assert!(
             check(

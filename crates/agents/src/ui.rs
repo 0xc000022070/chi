@@ -9,7 +9,7 @@ use maud::html;
 use serde::Deserialize;
 use shell::{Ctx, Failure, Role, ago, org_page, utc};
 
-use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Request, accounts};
+use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Request};
 
 const BASE: &str = "agents";
 const TABS: [&str; 6] = ["", "queued", "running", "done", "failed", "cancelled"];
@@ -216,13 +216,11 @@ async fn account_page(
         agents.account_status("codex")
     );
     let login = agents.accounts.view(&ctx, &headers);
-    let tunnel = accounts::tunnel(&headers);
     Ok(org_page(
         &ctx,
         "agent accounts",
         html! {
             h1 { "agent accounts" }
-            @if tunnel { p.error { (accounts::TUNNEL_REFUSED) } }
             div data-live="accounts" {
                 @match &login {
                     Some(Err(())) => p.dim { "Another sign-in is running an account login." },
@@ -250,12 +248,10 @@ async fn account_page(
                     p {
                         @if *logged_in { "logged in" @if !label.is_empty() { " · " (label) } } @else { "not logged in" }
                     }
-                    @if !tunnel {
-                        @let action = if *logged_in { "logout" } else { "login" };
-                        form method="post" action={ (BASE) "/accounts/" (name) "/" (action) } {
-                            label { "your password " input type="password" name="password" autocomplete="current-password" required; }
-                            button { (if *logged_in { "log out" } else { "log in" }) }
-                        }
+                    @let action = if *logged_in { "logout" } else { "login" };
+                    form method="post" action={ (BASE) "/accounts/" (name) "/" (action) } {
+                        label { "your password " input type="password" name="password" autocomplete="current-password" required; }
+                        button { (if *logged_in { "log out" } else { "log in" }) }
                     }
                 }
             }
