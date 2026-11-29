@@ -65,6 +65,15 @@ watchdog=$!
 trap 'kill "$watchdog" 2>/dev/null; chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 trap 'exit 129' HUP INT TERM PIPE
 root="$HOME/.cache/chi/"{slug}
+lock="$root.pid"
+mkdir -p "$root"
+if [ -f "$lock" ] && read -r old stale < "$lock" &&
+  ps -A -ww -o pgid= -o args= | awk -v g="$old" -v n="chi-run-$stale " '$1 == g && index($0, n) {{ found = 1 }} END {{ exit !found }}'; then
+  kill -TERM -"$old" 2>/dev/null
+  i=0; while kill -0 -"$old" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
+  kill -KILL -"$old" 2>/dev/null
+fi
+echo "$(ps -o pgid= -p $$ | tr -d ' ') {nonce}" > "$lock"
 (
   set -e
   cd "$tmp"
@@ -283,6 +292,18 @@ mod tests {
         };
         let secrets = [("key".to_owned(), dir.join("key"))];
         let (stage, log) = (dir.join("stage"), dir.join("log"));
+        use std::os::unix::process::CommandExt;
+        let mut stale = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 300; : chi-run-old status="])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::fs::create_dir_all(home.join(".cache/chi/acme")).unwrap();
+        std::fs::write(
+            home.join(".cache/chi/acme/app.pid"),
+            format!("{} old\n", stale.id()),
+        )
+        .unwrap();
         assert_eq!(
             run(&job, &builder, &ssh, "t", &secrets, &stage, &log).await,
             Ok(true)
@@ -299,6 +320,10 @@ mod tests {
         assert!(text.contains("v1\nacme/app staging nyx 42"), "{text}");
         let work = home.join(".cache/chi/acme/app/work");
         assert!(work.join("cache").exists());
+        assert!(
+            stale.try_wait().unwrap().is_some(),
+            "the stale run still runs"
+        );
 
         std::fs::remove_file(source.join("tracked.txt")).unwrap();
         std::fs::write(source.join("other.txt"), "v2").unwrap();

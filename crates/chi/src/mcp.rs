@@ -113,6 +113,13 @@ fn tools() -> Value {
             true
         ),
         tool(
+            "start_pipeline",
+            "Starts a pipeline that has on.manual at a branch head or a commit, and returns the run. Maintainers only; production pipelines never start from here.",
+            json!({ "repo": { "type": "string", "description": "repo name" }, "pipeline": { "type": "string" }, "ref": { "type": "string", "description": "branch or commit sha" } }),
+            &["repo", "pipeline", "ref"],
+            false,
+        ),
+        tool(
             "list_devices",
             "Phones, emulators and simulators chi polls, with the development and staging app versions on each, the newest good build per app, the devices behind it and recent installs. A reading marked fresh false is the last known one.",
             json!({}),

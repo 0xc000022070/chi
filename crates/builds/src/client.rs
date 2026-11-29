@@ -12,7 +12,7 @@ use crate::file_sha256;
 const CHUNK: usize = 8 * 1024 * 1024;
 const ATTEMPTS: u32 = 5;
 pub(crate) const MAX_DIFF: usize = 300_000;
-const MAX_COMMITS: &str = "200";
+pub(crate) const MAX_COMMITS: usize = 200;
 const USAGE: &str = "usage: chi push --url URL --version V [--commit SHA] [--branch B] [--tag prerelease|release] [--builder NAME] [--failed] FILE...
 the upload token is read from CHI_TOKEN. With --commit inside a git checkout, the commits, diffstat and diff
 since the previous build of the same tag go along, for the repo's pipeline to read";
@@ -171,7 +171,7 @@ fn parse_log(log: &str) -> Vec<Value> {
         .collect()
 }
 
-fn truncate(mut text: String, max: usize) -> String {
+pub(crate) fn truncate(mut text: String, max: usize) -> String {
     if text.len() > max {
         let mut cut = max;
         while !text.is_char_boundary(cut) {
@@ -214,7 +214,7 @@ fn context(base_url: &str, auth: &str, fields: &mut Map<String, Value>) {
         Some(base) => {
             let range = format!("{base}..{commit}");
             (
-                git(&["log", "-n", MAX_COMMITS, format, &range]),
+                git(&["log", "-n", &MAX_COMMITS.to_string(), format, &range]),
                 git(&["diff", "--stat", base, &commit]),
                 git(&["diff", base, &commit]),
             )
@@ -289,7 +289,10 @@ mod tests {
     fn error_bodies_shrink_to_one_line() {
         let page = "<!DOCTYPE html>\n<html><head><title>chi.example.com | 524: A timeout occurred</title></head></html>";
         assert_eq!(summary(page), "chi.example.com | 524: A timeout occurred");
-        assert_eq!(summary("<html><body>bad gateway</body>\n</html>"), "html page");
+        assert_eq!(
+            summary("<html><body>bad gateway</body>\n</html>"),
+            "html page"
+        );
         assert_eq!(summary("build is closed\n"), "build is closed");
     }
 

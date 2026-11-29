@@ -20,20 +20,13 @@ pkgs: let
       text = step.script;
     });
 
-  android = import pkgs.path {
-    inherit (pkgs.stdenv.hostPlatform) system;
-    config.allowUnfree = true;
-  };
-  buildTools =
-    (android.androidenv.composeAndroidPackages {
-      buildToolsVersions = ["35.0.0"];
-      platformVersions = [];
-      includeEmulator = false;
-    }).build-tools;
-  zipalign = pkgs.runCommand "zipalign" {} ''
-    mkdir -p $out/bin
-    ln -s ${lib.head buildTools}/libexec/android-sdk/build-tools/35.0.0/zipalign $out/bin/zipalign
-  '';
+  aapt =
+    if lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.aapt
+    then pkgs.aapt
+    else
+      pkgs.writeShellScriptBin "aapt2" ''
+        exec ${pkgs.qemu-user}/bin/qemu-x86_64 ${lib.getExe (import pkgs.path {system = "x86_64-linux";}).aapt} "$@"
+      '';
 
   notesInstructions = ''
     Estás escribiendo las notas de un build de prueba interno, a partir de commits de git en crudo. Quien las lee va a probar el build y necesita decidir qué revisar, no es una audiencia de marketing: sé conciso y honesto, y di claramente cuando el mensaje de un commit sugiera que algo puede estar incompleto o sin probar.
@@ -167,9 +160,10 @@ in rec {
         inherit name tags;
         secrets = [keystoreSecret passwordSecret];
         timeout = 1800;
-        runtimeInputs = [pkgs.apktool pkgs.apksigner zipalign pkgs.perl pkgs.coreutils];
+        runtimeInputs = [(pkgs.apktool.override {inherit aapt;}) pkgs.apksigner pkgs.perl pkgs.coreutils];
         script = ''
           shopt -s nullglob
+          install -m 755 ${lib.getExe aapt} /tmp/aapt2
           for apk in "$CHI_IN"/artifacts/*.apk; do
             base=$(basename "$apk" .apk)
             rm -rf /tmp/decoded
@@ -186,11 +180,10 @@ in rec {
               if [ -n "$label" ] && [ -f /tmp/variant/res/values/strings.xml ]; then
                 LABEL="$label" perl -pi -e 'BEGIN { ($l = $ENV{LABEL}) =~ s/&/&amp;/g; $l =~ s/</&lt;/g; $l =~ s/([\x27"])/\\$1/g } s{(<string name="app_name"[^>]*>)[^<]*}{$1$l}' /tmp/variant/res/values/strings.xml
               fi
-              apktool b -o /tmp/unsigned.apk /tmp/variant > /dev/null
-              zipalign -f -p 4 /tmp/unsigned.apk /tmp/aligned.apk
+              apktool b --aapt /tmp/aapt2 -o /tmp/unsigned.apk /tmp/variant > /dev/null
               mkdir -p "$CHI_WORK/artifacts"
               out="$CHI_WORK/artifacts/$base-$suffix.apk"
-              apksigner sign --ks "$CHI_SECRETS/${keystoreSecret}" --ks-pass "file:$CHI_SECRETS/${passwordSecret}" --out "$out" /tmp/aligned.apk
+              apksigner sign --ks "$CHI_SECRETS/${keystoreSecret}" --ks-pass "file:$CHI_SECRETS/${passwordSecret}" --out "$out" /tmp/unsigned.apk
               apksigner verify "$out"
               echo "$base-$suffix.apk: $from -> $to"
             done <<'VARIANTS'

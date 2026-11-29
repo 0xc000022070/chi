@@ -1,12 +1,14 @@
 use axum::{
-    Extension, Router,
+    Extension, Form, Router,
     extract::{Path, State},
-    response::Html,
+    http::StatusCode,
+    response::{Html, Redirect},
     routing::get,
 };
 use maud::html;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use shell::{Ctx, Failure, glyph, org_page, repo_glyph, utc};
+use shell::{Ctx, Failure, Role, glyph, org_page, repo_glyph, utc};
 
 use crate::{RUN_COLUMNS, Run, Runs, routine, run_row, text};
 
@@ -14,7 +16,9 @@ const BASE: &str = "runs";
 const LOG_TAIL: u64 = 64 * 1024;
 
 pub fn routes() -> Router<Runs> {
-    Router::new().route("/", get(runs)).route("/{id}", get(run))
+    Router::new()
+        .route("/", get(runs).post(start))
+        .route("/{id}", get(run))
 }
 
 fn short(commit: &str) -> &str {
@@ -105,6 +109,22 @@ impl Runs {
         Ok(found)
     }
 
+    async fn start_json(&self, ctx: &Ctx, args: &Value) -> Result<Value, Failure> {
+        ctx.require(Role::Maintainer)?;
+        let text = |key: &str| args[key].as_str().unwrap_or("");
+        let repo = self
+            .shell
+            .repos(ctx.org_id)
+            .await?
+            .into_iter()
+            .find(|repo| repo.name == text("repo"))
+            .ok_or_else(|| Failure::bad_request("repo must be the name of a repo of the org"))?;
+        let id = self
+            .manual(ctx, repo.id, text("pipeline"), text("ref"), "manual")
+            .await?;
+        self.one_run_json(ctx, id).await
+    }
+
     pub async fn call(
         &self,
         ctx: &Ctx,
@@ -116,6 +136,7 @@ impl Runs {
             ("list_runs", _) => self.runs_json(ctx, limit).await,
             ("get_run", Some(id)) => self.one_run_json(ctx, id).await,
             ("get_run", None) => Err(Failure::bad_request("id is required")),
+            ("start_pipeline", _) => self.start_json(ctx, args).await,
             _ => return None,
         })
     }
@@ -139,6 +160,17 @@ async fn runs(
         &ctx,
         "runs",
         html! {
+            @if ctx.role >= Role::Maintainer && !repos.is_empty() {
+                form method="post" action=(BASE) {
+                    select name="repo" aria-label="Repo" { @for repo in &repos { option value=(repo.id) { (repo.name) } } }
+                    " " input name="pipeline" required aria-label="Pipeline" placeholder="pipeline";
+                    " " input name="reference" required aria-label="Branch or commit" placeholder="branch or commit";
+                    @if ctx.role >= Role::Owner {
+                        " " input type="password" name="password" autocomplete="current-password" aria-label="Password, for production pipelines" placeholder="password, production only";
+                    }
+                    " " button { "start pipeline" }
+                }
+            }
             div data-live="runs" {
                 @if rows.is_empty() { p.dim { "No runs." } }
                 @for row in &rows {
@@ -158,6 +190,42 @@ async fn runs(
             }
         },
     ))
+}
+
+#[derive(Deserialize)]
+struct Start {
+    repo: i64,
+    pipeline: String,
+    reference: String,
+    #[serde(default)]
+    password: String,
+}
+
+async fn start(
+    State(runs): State<Runs>,
+    Extension(ctx): Extension<Ctx>,
+    Form(form): Form<Start>,
+) -> Result<Redirect, Failure> {
+    ctx.require(Role::Maintainer)?;
+    let trigger = if form.password.is_empty() {
+        "manual"
+    } else {
+        ctx.require(Role::Owner)?;
+        if !runs.attempts.allow(&ctx.user_id.to_string()) {
+            return Err(Failure::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many password attempts, wait a few minutes",
+            ));
+        }
+        if !runs.shell.password_ok(&ctx, form.password).await? {
+            return Err(Failure::new(StatusCode::FORBIDDEN, "wrong password"));
+        }
+        "owner"
+    };
+    let id = runs
+        .manual(&ctx, form.repo, &form.pipeline, &form.reference, trigger)
+        .await?;
+    Ok(Redirect::to(&ctx.href(&format!("/{BASE}/{id}"))))
 }
 
 async fn run(

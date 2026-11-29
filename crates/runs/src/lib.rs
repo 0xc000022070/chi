@@ -19,7 +19,7 @@ use builds::{Builds, RunOutput};
 use devices::{App, Built, Devices, Pipeline};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
-use shell::{Db, Failure, Repo, Shell, now};
+use shell::{Ctx, Db, Failure, Limiter, Repo, Shell, now};
 use tokio::sync::{Notify, broadcast, mpsc};
 
 pub use builders::Builder;
@@ -121,6 +121,7 @@ pub struct Runs {
     agents: agents::Agents,
     filer: mpsc::Sender<Filing>,
     filings: Arc<Mutex<Option<mpsc::Receiver<Filing>>>>,
+    attempts: Arc<Limiter>,
 }
 
 #[derive(Default)]
@@ -175,6 +176,26 @@ fn pick(specs: &Value, name: &str, branch: &str) -> Vec<(String, Value)> {
         })
         .map(|(key, spec)| (key.clone(), spec.clone()))
         .collect()
+}
+
+fn reference_ok(reference: &str) -> bool {
+    !reference.is_empty()
+        && reference.len() <= 200
+        && !reference.contains("..")
+        && !reference.starts_with(['/', '-'])
+        && reference
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+}
+
+fn manual_allowed(spec: &Value, trigger: &str) -> Result<(), String> {
+    if spec["on"]["manual"] != true {
+        return Err("the pipeline has no on.manual, so it does not start by hand".to_owned());
+    }
+    if spec["env"] == "production" && trigger != "owner" {
+        return Err("a production pipeline starts only from the runs page, by an owner who re-enters the password".to_owned());
+    }
+    Ok(())
 }
 
 fn apps(spec: &Value) -> impl Iterator<Item = &Value> {
@@ -267,6 +288,7 @@ impl Runs {
             agents,
             filer,
             filings: Arc::new(Mutex::new(Some(filings))),
+            attempts: Arc::new(Limiter::new(1.0 / 60.0, 5.0)),
         };
         tokio::spawn(runs.clone().work());
         tokio::spawn(runs.clone().triggers());
@@ -282,6 +304,45 @@ impl Runs {
 
     pub fn ui(&self) -> axum::Router {
         shell::mount("/runs", ui::routes(), self.clone())
+    }
+
+    pub async fn manual(
+        &self,
+        ctx: &Ctx,
+        repo_id: i64,
+        name: &str,
+        reference: &str,
+        trigger: &str,
+    ) -> Result<i64, Failure> {
+        if !plain(name) || !reference_ok(reference) {
+            return Err(Failure::bad_request(
+                "the pipeline must be a plain name and the ref a branch or commit",
+            ));
+        }
+        let repo = self
+            .shell
+            .repo(ctx.org_id, repo_id)
+            .await?
+            .ok_or_else(Failure::not_found)?;
+        let slug = builds::slug(&repo.url)
+            .ok_or_else(|| Failure::bad_request("the repo has no GitHub url"))?;
+        let commit = source::head(&slug, reference)
+            .await
+            .map_err(|error| Failure::bad_request(&error))?;
+        let source = source::prefetch(&self.nix, &slug, &commit)
+            .await
+            .map_err(|error| Failure::bad_request(&error))?;
+        let specs = source::specs(&self.nix, &source, "pipelines")
+            .await
+            .map_err(|error| Failure::bad_request(&error))?;
+        manual_allowed(&specs[name], trigger).map_err(|error| Failure::bad_request(&error))?;
+        let branch = if commit.starts_with(reference) {
+            ""
+        } else {
+            reference
+        };
+        self.enqueue(&repo, "build", name, &commit, branch, trigger)
+            .await
     }
 
     pub async fn enqueue(
@@ -721,7 +782,7 @@ impl Runs {
                 None => source::prefetch(&self.nix, &slug, &run.commit).await?,
             },
             commit_count: source::commit_count(&slug, &run.commit).await?,
-            slug,
+            slug: slug.clone(),
             commit: run.commit.clone(),
             branch: run.branch.clone(),
             env: env.clone(),
@@ -749,6 +810,11 @@ impl Runs {
             return Ok((ok, None));
         }
         let output = RunOutput {
+            changes: if ok {
+                self.changes(run, &slug).await
+            } else {
+                None
+            },
             repo,
             commit: run.commit.clone(),
             branch: run.branch.clone(),
@@ -767,6 +833,24 @@ impl Runs {
             self.hand_over(run, &spec, build_id, version, &files).await;
         }
         Ok((ok, Some(build_id)))
+    }
+
+    async fn changes(&self, run: &Run, slug: &str) -> Option<builds::Changes> {
+        let base = self
+            .builds
+            .last_good(run.repo_id, &run.name)
+            .await
+            .map_err(|failure| failure.1);
+        let changes = match base {
+            Ok(base) => {
+                let base = base.filter(|base| *base != run.commit);
+                source::changes(slug, base.as_deref(), &run.commit).await
+            }
+            Err(error) => Err(error),
+        };
+        changes
+            .inspect_err(|error| eprintln!("runs: changes of run {}: {error}", run.id))
+            .ok()
     }
 
     async fn hand_over(
@@ -835,6 +919,18 @@ mod tests {
         assert!(names("", "feature").is_empty());
         assert_eq!(names("prod", ""), ["prod"]);
         assert_eq!(names("manual", ""), ["manual"]);
+        assert!(manual_allowed(&specs["manual"], "manual").is_ok());
+        assert!(manual_allowed(&specs["dev"], "owner").is_err());
+        let prod = json!({ "on": { "manual": true }, "env": "production" });
+        assert!(manual_allowed(&prod, "manual").is_err());
+        assert!(manual_allowed(&prod, "owner").is_ok());
+        assert!(reference_ok("release/1.2") && reference_ok(&"a".repeat(40)));
+        assert!(
+            !reference_ok("")
+                && !reference_ok("a..b")
+                && !reference_ok("-x")
+                && !reference_ok("a?b")
+        );
     }
 
     #[test]

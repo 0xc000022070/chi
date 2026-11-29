@@ -158,7 +158,8 @@ impl Builds {
             shell::add_column(&conn, "builds", column, "TEXT NOT NULL DEFAULT ''")
                 .map_err(|e| e.to_string())?;
         }
-        shell::add_column(&conn, "builds", "steps", "INTEGER NOT NULL DEFAULT 0").map_err(|e| e.to_string())?;
+        shell::add_column(&conn, "builds", "steps", "INTEGER NOT NULL DEFAULT 0")
+            .map_err(|e| e.to_string())?;
         drop(conn);
         let builds = Self {
             db,
@@ -383,7 +384,9 @@ impl Builds {
                         run.steps,
                     ),
                 )?;
-                Ok(conn.last_insert_rowid())
+                let id = conn.last_insert_rowid();
+                store_changes(conn, id, run.changes)?;
+                Ok(id)
             })
             .await?;
         if !ok {
@@ -407,6 +410,21 @@ impl Builds {
         Ok((id, stored, paths))
     }
 
+    /// The commit of the newest finished build of `pipeline`, where the next one's changes start.
+    pub async fn last_good(&self, repo_id: i64, pipeline: &str) -> Result<Option<String>, Failure> {
+        let pipeline = pipeline.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT commit_sha FROM builds WHERE repo_id = ?1 AND pipeline = ?2 AND status = 'finished' AND commit_sha != '' ORDER BY id DESC LIMIT 1",
+                    (repo_id, pipeline),
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await
+    }
+
     fn deliver_in_background(&self, build_id: i64) {
         let builds = self.clone();
         tokio::spawn(async move {
@@ -420,7 +438,15 @@ impl Builds {
     }
 }
 
+pub struct Changes {
+    pub base: String,
+    pub commits: Vec<Value>,
+    pub diffstat: String,
+    pub diff: String,
+}
+
 pub struct RunOutput {
+    pub changes: Option<Changes>,
     pub repo: Repo,
     pub commit: String,
     pub branch: String,
@@ -429,6 +455,27 @@ pub struct RunOutput {
     pub env: String,
     pub steps: bool,
     pub ok: bool,
+}
+
+fn store_changes(
+    conn: &Connection,
+    build_id: i64,
+    changes: Option<Changes>,
+) -> rusqlite::Result<usize> {
+    let Some(mut changes) = changes else {
+        return Ok(0);
+    };
+    changes.commits.truncate(client::MAX_COMMITS);
+    conn.execute(
+        "INSERT INTO contexts (build_id, base, commits, diffstat, diff) VALUES (?1, ?2, ?3, ?4, ?5)",
+        (
+            build_id,
+            changes.base,
+            Value::from(changes.commits).to_string(),
+            client::truncate(changes.diffstat, client::MAX_DIFF / 3),
+            client::truncate(changes.diff, client::MAX_DIFF),
+        ),
+    )
 }
 
 fn outputs(dir: &FsPath) -> std::io::Result<(Option<String>, Vec<Artifact>)> {

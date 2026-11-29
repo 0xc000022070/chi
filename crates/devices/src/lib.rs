@@ -387,6 +387,11 @@ impl Devices {
         })?;
         let (artifact, version) =
             artifact.ok_or_else(|| Failure::bad_request("no such build of that app"))?;
+        if !tokio::fs::try_exists(&artifact).await.unwrap_or(false) {
+            return Err(Failure::bad_request(&format!(
+                "build {build_id} of {app_id} expired: its artifact is gone, install a newer build"
+            )));
+        }
         let device_platform = device_platform
             .ok_or_else(|| Failure::bad_request("phone never listed that device"))?;
         if device_platform != platform {
