@@ -31,7 +31,6 @@ const KINDS: [&str; 4] = ["build", "recipe", "routine", "install"];
 const EVERY: Duration = Duration::from_secs(30);
 const TOKEN_TTL: i64 = 4 * 3600;
 const LOCAL: &str = "chimera";
-const LOCAL_SYSTEM: &str = "aarch64-linux";
 const AGENT: &str = "agent";
 const RUN_COLUMNS: &str = "id, org_id, repo_id, kind, name, spec, commit_sha, branch, trigger, status, builder, system, note, build_id, queued_at, started_at, finished_at, output, source";
 
@@ -141,12 +140,41 @@ fn agent_tree(source: &str, builder: &str) -> Option<PathBuf> {
     (!source.is_empty() && builder != LOCAL).then(|| PathBuf::from(source))
 }
 
+fn local_system() -> String {
+    format!("{}-linux", std::env::consts::ARCH)
+}
+
 fn requeue(conn: &mut Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE runs SET status = 'failed', note = 'chi restarted while this ran', finished_at = ?1
+         WHERE status = 'running' AND kind IN ('routine', 'recipe')",
+        [now()],
+    )?;
+    conn.execute(
+        "UPDATE runs SET status = 'failed', note = 'chi restarted while its routine ran', finished_at = ?1
+         WHERE status = 'queued' AND kind = 'recipe' AND trigger LIKE 'routine #%'",
+        [now()],
+    )?;
     conn.execute(
         "UPDATE runs SET status = 'queued', builder = '', system = '', started_at = NULL,
            note = 'requeued after a chi restart' WHERE status = 'running'",
         [],
     )
+}
+
+fn idle_note(
+    builders: &[Builder],
+    busy: &HashSet<String>,
+    fits: impl Fn(&str) -> bool,
+) -> &'static str {
+    if builders
+        .iter()
+        .any(|builder| fits(&builder.system) && busy.contains(&builder.name))
+    {
+        "waiting for a free builder"
+    } else {
+        "no builder online"
+    }
 }
 
 fn pushed(event: &Value) -> Option<(&str, &str)> {
@@ -558,7 +586,7 @@ impl Runs {
                 .as_array()
                 .is_some_and(|systems| systems.iter().any(|s| s == system))
         };
-        if run.kind == "recipe" && fits(LOCAL_SYSTEM) {
+        if run.kind == "recipe" && fits(&local_system()) {
             if std::mem::take(local_free) {
                 self.start(run, self.local()).await?;
             }
@@ -572,11 +600,16 @@ impl Runs {
                 let (_, index) = up.remove(at);
                 self.start(run, self.builders[index].clone()).await
             }
-            None if run.note != "no builder online" => {
-                self.set(&run, "queued", "no builder online".to_owned(), None)
-                    .await
+            None => {
+                let note = {
+                    let busy = self.busy.lock().expect("never held across a panic");
+                    idle_note(&self.builders, &busy, fits)
+                };
+                if run.note == note {
+                    return Ok(());
+                }
+                self.set(&run, "queued", note.to_owned(), None).await
             }
-            None => Ok(()),
         }
     }
 
@@ -608,7 +641,7 @@ impl Runs {
         Builder {
             name: LOCAL.to_owned(),
             ssh: String::new(),
-            system: LOCAL_SYSTEM.to_owned(),
+            system: local_system(),
             nix: self.nix.display().to_string(),
             probe: String::new(),
         }
@@ -972,21 +1005,55 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_requeues_running_runs() {
+    fn a_restart_requeues_running_builds_and_fails_routines_and_their_recipes() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("schema.sql")).unwrap();
         conn.execute(
             "INSERT INTO runs (org_id, repo_id, kind, name, commit_sha, branch, trigger, status, builder, queued_at, started_at)
-             VALUES (1, 1, 'build', 'dev', 'c', 'main', 'push', 'running', 'nyx', 0, 1)",
+             VALUES (1, 1, 'build', 'dev', 'c', 'main', 'push', 'running', 'nyx', 0, 1),
+                    (1, 1, 'routine', 'r', 'c', 'main', 'schedule', 'running', 'agent', 0, 1),
+                    (1, 1, 'recipe', 'a', 'c', 'main', 'routine #2', 'running', 'nyx', 0, 1),
+                    (1, 1, 'recipe', 'b', 'c', 'main', 'routine #2', 'queued', '', 0, NULL),
+                    (1, 1, 'routine', 'q', 'c', 'main', 'schedule', 'queued', '', 0, NULL)",
             [],
         )
         .unwrap();
         assert_eq!(requeue(&mut conn).unwrap(), 1);
-        let (status, builder): (String, String) = conn
-            .query_row("SELECT status, builder FROM runs", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT status, builder FROM runs ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!((status.as_str(), builder.as_str()), ("queued", ""));
+        let statuses: Vec<&str> = rows.iter().map(|(status, _)| status.as_str()).collect();
+        assert_eq!(statuses, ["queued", "failed", "failed", "failed", "queued"]);
+        assert_eq!(rows[0].1, "");
+    }
+
+    #[test]
+    fn a_queued_run_waits_for_a_busy_builder_of_its_system() {
+        let builder = |name: &str, system: &str| Builder {
+            name: name.to_owned(),
+            ssh: name.to_owned(),
+            system: system.to_owned(),
+            nix: "/nix".to_owned(),
+            probe: String::new(),
+        };
+        let builders = [
+            builder("nyx", "x86_64-linux"),
+            builder("rose", "aarch64-darwin"),
+        ];
+        let busy = HashSet::from(["nyx".to_owned()]);
+        let fits = |system: &str| system == "x86_64-linux";
+        assert_eq!(
+            idle_note(&builders, &busy, fits),
+            "waiting for a free builder"
+        );
+        assert_eq!(
+            idle_note(&builders, &HashSet::new(), fits),
+            "no builder online"
+        );
+        assert_eq!(local_system(), format!("{}-linux", std::env::consts::ARCH));
     }
 }

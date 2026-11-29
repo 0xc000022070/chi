@@ -150,6 +150,7 @@ impl Runs {
             kind: "recipe".to_owned(),
             name: name.to_owned(),
             commit: run.commit.clone(),
+            branch: run.branch.clone(),
             trigger: format!("routine #{}", run.id),
             source: work.display().to_string(),
             ..Queued::default()
