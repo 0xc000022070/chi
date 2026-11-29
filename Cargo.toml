@@ -29,6 +29,7 @@ builds = { path = "crates/builds" }
 agents = { path = "crates/agents" }
 tracker = { path = "crates/tracker" }
 runs = { path = "crates/runs" }
+devices = { path = "crates/devices" }
 
 [profile.release]
 opt-level = "s"

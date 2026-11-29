@@ -9,6 +9,7 @@ axum.workspace = true
 builds.workspace = true
 bugs.workspace = true
 runs.workspace = true
+devices.workspace = true
 serde_json.workspace = true
 shell.workspace = true
 tokio.workspace = true

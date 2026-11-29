@@ -1,0 +1,26 @@
+Package Changes:
+  Sequence number=24
+  User 0:
+    seq=1, package=com.touchtype.swiftkey
+    seq=7, package=com.google.android.gms
+    seq=17, package=app.cuentacero.staging
+    seq=18, package=app.cuentacero.staging.b
+    seq=20, package=app.cuentacero.staging.c
+    seq=22, package=dev.luisnquin.upgrade
+    seq=23, package=com.google.android.apps.photos
+
+
+
+Compiler stats:
+  Unable to find package: com.example.absent.app
+
+Active APEX packages:
+
+
+Inactive APEX packages:
+
+
+Factory APEX packages:
+
+
+  APEX session state:

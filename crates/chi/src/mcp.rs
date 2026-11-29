@@ -112,6 +112,13 @@ fn tools() -> Value {
             &["id"],
             true
         ),
+        tool(
+            "list_devices",
+            "Phones, emulators and simulators chi polls, with the development and staging app versions on each, the newest good build per app, the devices behind it and recent installs. A reading marked fresh false is the last known one.",
+            json!({}),
+            &[],
+            true
+        ),
     ]);
     if let Value::Array(all) = &mut all {
         all.extend(tracker::tools().into_iter().map(
@@ -130,13 +137,10 @@ async fn run(apps: &Apps, orgs: &[Ctx], name: &str, args: &Value) -> Result<Valu
             .map(|ctx| json!({ "slug": ctx.slug, "name": ctx.org_name, "role": ctx.role.as_str() }))
             .collect());
     }
-    let slug = args["org"]
+    let ctx = args["org"]
         .as_str()
-        .ok_or("org is required, see list_orgs")?;
-    let ctx = orgs
-        .iter()
-        .find(|ctx| ctx.slug == slug)
-        .ok_or("no such org, see list_orgs")?;
+        .and_then(|slug| orgs.iter().find(|ctx| ctx.slug == slug))
+        .ok_or("org is required and must be a slug from list_orgs")?;
     let limit = args["limit"].as_i64().unwrap_or(25).clamp(1, 100);
     let id = || args["id"].as_i64().ok_or("id is required");
     let text = |key: &str| args[key].as_str().unwrap_or("");
@@ -152,6 +156,7 @@ async fn run(apps: &Apps, orgs: &[Ctx], name: &str, args: &Value) -> Result<Valu
         "run_agent" => apps.agents.ask(ctx, args, "mcp").await,
         "list_agent_jobs" => apps.agents.jobs_json(ctx, text("status"), limit).await,
         "get_agent_job" => apps.agents.one_job_json(ctx, id()?).await,
+        "list_devices" => apps.devices.devices_json(ctx).await,
         _ => other(apps, ctx, name, args).await?,
     };
     found.map_err(|failure| failure.1)

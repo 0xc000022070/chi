@@ -1,0 +1,32 @@
+Packages:
+  Package [app.cuentacero.staging] (b251cb0):
+    userId=10014
+    pkg=Package{3e2b39c app.cuentacero.staging}
+    codePath=/data/app/app.cuentacero.staging-bFLZENlhA-eGxkR4Qe4AVA==
+    resourcePath=/data/app/app.cuentacero.staging-bFLZENlhA-eGxkR4Qe4AVA==
+    legacyNativeLibraryDir=/data/app/app.cuentacero.staging-bFLZENlhA-eGxkR4Qe4AVA==/lib
+    primaryCpuAbi=arm64-v8a
+    secondaryCpuAbi=null
+    versionCode=230 minSdk=24 targetSdk=36
+    versionName=2026.6.21
+    splits=[base]
+    apkSigningVersion=2
+    applicationInfo=ApplicationInfo{110c17f app.cuentacero.staging}
+    applicationInfo.owns=-1
+    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]
+    hwflags=[ ]
+    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION ALLOW_AUDIO_PLAYBACK_CAPTURE PARTIALLY_DIRECT_BOOT_AWARE ]
+    dataDir=/data/user/0/app.cuentacero.staging
+    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
+    usesOptionalLibraries:
+      androidx.camera.extensions.impl
+      androidx.window.extensions
+      androidx.window.sidecar
+    timeStamp=2026-11-26 12:17:13
+    firstInstallTime=2026-11-05 06:08:27
+    lastUpdateTime=2026-11-26 12:17:14
+    signatures=PackageSignatures{debd39d version:2, signatures:[4673921d], past signatures:[]}
+    installPermissionsFixed=true
+    pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]
+  SharedUser [android.uid.system] (3df4afd):
+    User 0: 

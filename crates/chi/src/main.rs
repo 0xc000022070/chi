@@ -23,6 +23,8 @@ serve reads its settings from the environment:
   CHI_BUILDERS           JSON list of ssh builders: [{name, ssh, system, nix, probe?}], first preferred
   CHI_KNOWN_HOSTS        known_hosts file for the builders (the ssh-key credential is the identity)
   CHI_SSH, CHI_NIX       ssh and nix programs (default: from PATH)
+  CHI_PHONE              phone CLI that lists devices and installs builds (default: phone from PATH)
+  CHI_DEVICES_POLL       seconds between device polls (default 600, at least 60)
 
 passwd reads the new password from stdin, uses CHI_DATA and signs the user out everywhere
 import-linear copies a Linear workspace into the org using LINEAR_API_KEY and CHI_DATA; run it again to update";
@@ -49,6 +51,7 @@ struct Apps {
     bugs: bugs::Bugs,
     builds: builds::Builds,
     agents: agents::Agents,
+    devices: devices::Devices,
     tracker: tracker::Tracker,
     runs: runs::Runs,
 }
@@ -75,7 +78,8 @@ async fn serve() -> Result<(), String> {
     let bugs = bugs::Bugs::open(&data, shell.clone())?;
     let agents = agents::Agents::open(&data, shell.clone())?;
     let builds = builds::Builds::open(&data, shell.clone(), agents.clone())?;
-    let runs = runs::Runs::open(&data, shell.clone(), builds.clone())?;
+    let devices = devices::Devices::open(&data, shell.clone())?;
+    let runs = runs::Runs::open(&data, shell.clone(), builds.clone(), devices.clone())?;
     let tracker = tracker::Tracker::open(
         &data,
         shell.clone(),
@@ -90,6 +94,7 @@ async fn serve() -> Result<(), String> {
         bugs,
         builds,
         agents,
+        devices,
         tracker,
         runs,
     };
@@ -106,6 +111,7 @@ async fn serve() -> Result<(), String> {
             .ui()
             .merge(apps.builds.ui())
             .merge(apps.agents.ui())
+            .merge(apps.devices.ui())
             .merge(apps.tracker.ui())
             .merge(apps.runs.ui())
             .merge(live),
@@ -113,6 +119,7 @@ async fn serve() -> Result<(), String> {
             .ingest()
             .merge(apps.builds.api())
             .merge(apps.agents.api())
+            .merge(apps.devices.api())
             .merge(apps.tracker.api())
             .merge(mcp),
     );

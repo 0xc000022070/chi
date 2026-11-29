@@ -345,7 +345,11 @@ impl Builds {
         Ok(())
     }
 
-    pub async fn store_run(&self, run: RunOutput, dir: PathBuf) -> Result<i64, Failure> {
+    pub async fn store_run(
+        &self,
+        run: RunOutput,
+        dir: PathBuf,
+    ) -> Result<(i64, String, Vec<PathBuf>), Failure> {
         let scan = dir.clone();
         let (version, files) = tokio::task::spawn_blocking(move || outputs(&scan)).await??;
         let version = version
@@ -356,7 +360,7 @@ impl Builds {
         } else {
             "prerelease"
         };
-        let (org_id, repo_id, ok) = (run.repo.org_id, run.repo.id, run.ok);
+        let (org_id, repo_id, ok, stored) = (run.repo.org_id, run.repo.id, run.ok, version.clone());
         let id = self
             .db
             .call(move |conn| {
@@ -386,7 +390,7 @@ impl Builds {
             let _ = tokio::fs::remove_dir_all(&dir).await;
             self.deliver_in_background(id);
             self.shell.publish(org_id, "builds");
-            return Ok(id);
+            return Ok((id, stored, Vec::new()));
         }
         let build_dir = self.build_dir(id);
         tokio::fs::create_dir_all(&build_dir).await?;
@@ -395,8 +399,12 @@ impl Builds {
         }
         let _ = tokio::fs::remove_dir_all(&dir).await;
         let build = self.build(id).await?.ok_or_else(Failure::not_found)?;
+        let paths = files
+            .iter()
+            .map(|file| build_dir.join(&file.name))
+            .collect();
         self.seal(build, files).await?;
-        Ok(id)
+        Ok((id, stored, paths))
     }
 
     fn deliver_in_background(&self, build_id: i64) {

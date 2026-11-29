@@ -11,6 +11,7 @@ use std::{
 };
 
 use builds::{Builds, RunOutput};
+use devices::{App, Built, Devices, Pipeline};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use shell::{Db, Failure, Repo, Shell, now};
@@ -88,6 +89,7 @@ pub struct Runs {
     db: Db,
     shell: Shell,
     builds: Builds,
+    devices: Devices,
     builders: Arc<Vec<Builder>>,
     ssh: Arc<builders::Ssh>,
     nix: Arc<PathBuf>,
@@ -135,8 +137,66 @@ fn pick(specs: &Value, name: &str, branch: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
+fn apps(spec: &Value) -> impl Iterator<Item = &Value> {
+    spec["apps"].as_array().into_iter().flatten()
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or("").to_owned()
+}
+
+fn pipelines(specs: &Value) -> Vec<Pipeline> {
+    let apps = |spec| {
+        apps(spec)
+            .map(|app| App {
+                id: text(&app["id"]),
+                platform: text(&app["platform"]),
+            })
+            .collect()
+    };
+    specs
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, spec)| Pipeline {
+            name: name.clone(),
+            env: text(&spec["env"]),
+            apps: apps(spec),
+        })
+        .collect()
+}
+
+fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((head, tail)) => {
+            name.len() >= head.len() + tail.len() && name.starts_with(head) && name.ends_with(tail)
+        }
+        None => name == pattern,
+    }
+}
+
+fn artifacts(spec: &Value, files: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    apps(spec)
+        .flat_map(|app| {
+            let pattern = app["artifact"].as_str().unwrap_or("");
+            files
+                .iter()
+                .filter(move |file| {
+                    file.file_name()
+                        .is_some_and(|name| matches(pattern, &name.to_string_lossy()))
+                })
+                .map(move |file| (text(&app["id"]), file.clone()))
+        })
+        .collect()
+}
+
 impl Runs {
-    pub fn open(data: &Path, shell: Shell, builds: Builds) -> Result<Self, String> {
+    pub fn open(
+        data: &Path,
+        shell: Shell,
+        builds: Builds,
+        devices: Devices,
+    ) -> Result<Self, String> {
         let db = Db::open(&data.join("runs.db"), include_str!("schema.sql"))
             .map_err(|e| e.to_string())?;
         let (logs, stage) = (data.join("run-logs"), data.join("dispatch"));
@@ -148,6 +208,7 @@ impl Runs {
             db,
             shell,
             builds,
+            devices,
             builders: Arc::new(builders::from_env()?),
             ssh: Arc::new(builders::Ssh::from_env(data.join("builder"))),
             nix: Arc::new(std::env::var_os("CHI_NIX").map_or_else(|| "nix".into(), PathBuf::from)),
@@ -391,6 +452,14 @@ impl Runs {
             "recipes"
         };
         let specs = source::specs(&self.nix, &source, output).await?;
+        if run.kind == "build" {
+            let declared = self
+                .devices
+                .declare(run.org_id, run.repo_id, pipelines(&specs));
+            if let Err(Failure(_, message)) = declared.await {
+                eprintln!("runs: apps of run {} not declared: {message}", run.id);
+            }
+        }
         let picked = pick(&specs, &run.name, &run.branch);
         let (id, first) = (run.id, picked.first().cloned());
         let Some((name, spec)) = first else {
@@ -566,12 +635,40 @@ impl Runs {
             env,
             ok,
         };
-        let build_id = self
+        let (build_id, version, files) = self
             .builds
             .store_run(output, stage.join("out"))
             .await
             .map_err(|f| f.1)?;
+        if ok {
+            self.hand_over(run, &spec, build_id, version, &files).await;
+        }
         Ok((ok, Some(build_id)))
+    }
+
+    async fn hand_over(
+        &self,
+        run: &Run,
+        spec: &Value,
+        build_id: i64,
+        version: String,
+        files: &[PathBuf],
+    ) {
+        let built = Built {
+            org_id: run.org_id,
+            repo_id: run.repo_id,
+            build_id,
+            version,
+            artifacts: artifacts(spec, files),
+        };
+        let handed = if spec["install"] == "auto" {
+            self.devices.auto_install(&built).await.map(drop)
+        } else {
+            self.devices.built(&built).await
+        };
+        if let Err(Failure(_, message)) = handed {
+            eprintln!("runs: build {build_id} not handed to devices: {message}");
+        }
     }
 }
 
@@ -615,6 +712,37 @@ mod tests {
         assert!(names("", "feature").is_empty());
         assert_eq!(names("prod", ""), ["prod"]);
         assert_eq!(names("manual", ""), ["manual"]);
+    }
+
+    #[test]
+    fn artifacts_go_to_the_apps_whose_pattern_they_match() {
+        let spec = json!({ "apps": [
+            { "id": "app.dev", "platform": "android", "artifact": "*.apk" },
+            { "id": "app.ios", "platform": "ios", "artifact": "App.ipa" },
+            { "id": "app.none", "platform": "android" },
+        ] });
+        let files = [
+            PathBuf::from("/b/app-dev.apk"),
+            PathBuf::from("/b/App.ipa"),
+            PathBuf::from("/b/notes.txt"),
+        ];
+        assert_eq!(
+            artifacts(&spec, &files),
+            [
+                ("app.dev".to_owned(), files[0].clone()),
+                ("app.ios".to_owned(), files[1].clone())
+            ]
+        );
+        assert!(!matches("a*a", "a"));
+        let declared = pipelines(&json!({ "dev": { "env": "development", "apps": spec["apps"] } }));
+        assert_eq!(
+            (
+                declared[0].name.as_str(),
+                declared[0].env.as_str(),
+                declared[0].apps.len()
+            ),
+            ("dev", "development", 3)
+        );
     }
 
     #[test]

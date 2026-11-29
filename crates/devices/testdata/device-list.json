@@ -1,0 +1,152 @@
+[
+  {
+    "discovered_id": null,
+    "driven": {
+      "all": {
+        "at": 1795579920,
+        "count": 2460
+      },
+      "project": null
+    },
+    "endpoints": [],
+    "hold": null,
+    "host": "rose",
+    "id": "avd:rose/pixel_7-api36",
+    "kind": "emu",
+    "label": "pixel_7-api36",
+    "last_connected": null,
+    "model": "pixel_7 API 36",
+    "os": "android",
+    "platform": "emu",
+    "reach": "off",
+    "serial": null
+  },
+  {
+    "discovered_id": "tailscale:nFARADAY0000CNTRL",
+    "driven": {
+      "all": {
+        "at": 1795724888,
+        "count": 1224
+      },
+      "project": null
+    },
+    "endpoints": [
+      {
+        "host": "100.64.0.1",
+        "last_ok": 1789337403,
+        "pin": "session",
+        "port": 5555
+      }
+    ],
+    "hold": null,
+    "host": "rose",
+    "id": "0A1B2C3D4E5F60",
+    "kind": "phys",
+    "label": "faraday",
+    "last_connected": 1795743925,
+    "model": "Pixel 10 Pro Fold",
+    "os": "android",
+    "platform": "android",
+    "reach": "online",
+    "serial": null
+  },
+  {
+    "discovered_id": "tailscale:nPAVLOV00000CNTRL",
+    "driven": {
+      "all": {
+        "at": 1795719594,
+        "count": 190
+      },
+      "project": null
+    },
+    "endpoints": [
+      {
+        "host": "192.168.1.10",
+        "last_ok": 1793811316,
+        "pin": "session",
+        "port": 5555
+      }
+    ],
+    "hold": null,
+    "host": "chimera",
+    "id": "X0000000000000001",
+    "kind": "phys",
+    "label": "pavlov",
+    "last_connected": 1795928805,
+    "model": "MAR-LX3Bm",
+    "os": "android",
+    "platform": "android",
+    "reach": "attached/usb",
+    "serial": "X0000000000000001"
+  },
+  {
+    "discovered_id": null,
+    "driven": {
+      "all": {
+        "at": 1793468931,
+        "count": 27
+      },
+      "project": null
+    },
+    "endpoints": [],
+    "hold": null,
+    "host": "rose",
+    "id": "avd:rose/qa-1",
+    "kind": "emu",
+    "label": "qa-1",
+    "last_connected": 1792724343,
+    "model": "sdk_gphone64_arm64",
+    "os": "android",
+    "platform": "emu",
+    "reach": "known",
+    "serial": null
+  },
+  {
+    "discovered_id": null,
+    "driven": {
+      "all": {
+        "at": 1795579258,
+        "count": 12
+      },
+      "project": null
+    },
+    "endpoints": [],
+    "hold": null,
+    "host": "rose",
+    "id": "rose/00000000-0000-4000-8000-000000000001",
+    "kind": "sim",
+    "label": "cue309-iphone17pro",
+    "last_connected": null,
+    "model": "iOS 27.2",
+    "os": "ios",
+    "platform": "sim",
+    "reach": "off",
+    "serial": null
+  },
+  {
+    "discovered_id": "tailscale:nWATSON00000CNTRL",
+    "driven": {
+      "all": null,
+      "project": null
+    },
+    "endpoints": [
+      {
+        "host": "100.64.0.2",
+        "last_ok": 1786552330,
+        "pin": "none",
+        "port": 5555
+      }
+    ],
+    "hold": null,
+    "host": null,
+    "id": "peer:tailscale:nWATSON00000CNTRL",
+    "kind": "phys",
+    "label": "watson",
+    "last_connected": null,
+    "model": "",
+    "os": "android",
+    "platform": "android",
+    "reach": "offline 46d ago",
+    "serial": null
+  }
+]
