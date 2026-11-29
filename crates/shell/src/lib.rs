@@ -269,6 +269,7 @@ pub struct Shell {
     hooks: Arc<Vec<PathBuf>>,
     logins: Arc<Limiter>,
     live: tokio::sync::broadcast::Sender<(i64, String)>,
+    events: tokio::sync::broadcast::Sender<Value>,
 }
 
 type Held<T> = Arc<Mutex<HashMap<String, (T, i64)>>>;
@@ -322,6 +323,7 @@ impl Shell {
             hooks: Arc::new(hooks),
             logins: Arc::new(Limiter::new(0.05, 10.0)),
             live: tokio::sync::broadcast::channel(256).0,
+            events: tokio::sync::broadcast::channel(256).0,
         })
     }
 
@@ -331,6 +333,10 @@ impl Shell {
 
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<(i64, String)> {
         self.live.subscribe()
+    }
+
+    pub fn events(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.events.subscribe()
     }
 
     pub async fn agent(&self, name: &str) -> Result<i64, Failure> {
@@ -470,6 +476,7 @@ impl Shell {
     }
 
     pub async fn run_hooks(&self, event: &Value) -> Vec<HookResult> {
+        let _ = self.events.send(event.clone());
         let payload = event.to_string();
         let mut results = Vec::new();
         for hook in self.hooks.iter() {

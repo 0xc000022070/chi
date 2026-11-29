@@ -8,7 +8,7 @@ use maud::html;
 use serde_json::{Value, json};
 use shell::{Ctx, Failure, glyph, org_page, repo_glyph, utc};
 
-use crate::{RUN_COLUMNS, Run, Runs, run_row};
+use crate::{RUN_COLUMNS, Run, Runs, routine, run_row, text};
 
 const BASE: &str = "runs";
 const LOG_TAIL: u64 = 64 * 1024;
@@ -19,6 +19,17 @@ pub fn routes() -> Router<Runs> {
 
 fn short(commit: &str) -> &str {
     commit.get(..8).unwrap_or(commit)
+}
+
+fn routine_of(run: &Run) -> Option<[String; 3]> {
+    let spec: Value = serde_json::from_str(&run.spec)
+        .ok()
+        .filter(|_| run.kind == "routine")?;
+    Some([
+        text(&spec["skill"]),
+        routine::agent(&spec).to_owned(),
+        routine::output(&spec).to_owned(),
+    ])
 }
 
 impl Runs {
@@ -69,6 +80,8 @@ impl Runs {
             "system": run.system,
             "note": run.note,
             "build": run.build_id,
+            "routine": routine_of(run),
+            "output": run.output,
             "queued": utc(run.queued_at),
             "started": run.started_at.map(utc),
             "finished": run.finished_at.map(utc),
@@ -136,6 +149,7 @@ async fn runs(
                             span class={ "badge " (row.status) } { (row.status) }
                             " " (row.branch) " " (short(&row.commit)) " · " (row.trigger)
                             " · " (utc(row.queued_at))
+                            @if let Some([skill, agent, output]) = routine_of(row) { " · " (skill) " · " (agent) " → " (output) }
                             @if !row.builder.is_empty() { " · " (row.builder) }
                             @if !row.note.is_empty() { " · " span.dim { (row.note) } }
                         }
@@ -176,6 +190,15 @@ async fn run(
                     dt { "queued" } dd { (utc(run.queued_at)) }
                     @if let Some(at) = run.started_at { dt { "started" } dd { (utc(at)) } }
                     @if let Some(at) = run.finished_at { dt { "finished" } dd { (utc(at)) } }
+                    @if let Some([skill, agent, output]) = routine_of(&run) {
+                        dt { "skill" } dd { (skill) }
+                        dt { "agent" } dd { (agent) }
+                        dt { "output" } dd {
+                            @if run.output.starts_with("https://") { a href=(run.output) { (output) " " (run.output) } }
+                            @else if run.output.is_empty() { span.dim { (output) } }
+                            @else { pre { (run.output) } }
+                        }
+                    }
                     @if let Some(build) = run.build_id { dt { "build" } dd { a href=(ctx.href(&format!("/builds/{build}"))) { "#" (build) } } }
                 }
                 @if !log.is_empty() { h2 { "Log" } pre { (log) } }

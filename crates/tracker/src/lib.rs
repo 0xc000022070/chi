@@ -300,6 +300,9 @@ impl Tracker {
             files: Arc::new(files),
             github_secret,
         };
+        if let Some(filings) = tracker.runs.filings() {
+            tokio::spawn(tracker.clone().file(filings));
+        }
         let starter = tracker.shell.clone();
         tokio::spawn(async move {
             for (name, _) in agents::AGENTS {
@@ -309,6 +312,37 @@ impl Tracker {
             }
         });
         Ok(tracker)
+    }
+
+    async fn file(self, mut filings: tokio::sync::mpsc::Receiver<runs::Filing>) {
+        while let Some(runs::Filing {
+            org_id,
+            title,
+            body,
+            done,
+        }) = filings.recv().await
+        {
+            let _ = done.send(self.filed(org_id, title, body).await.map_err(|f| f.1));
+        }
+    }
+
+    async fn filed(&self, org_id: i64, title: String, body: String) -> Result<String, Failure> {
+        let user = self.shell.agent(runs::ROUTINE_USER).await?;
+        let changes = Changes {
+            title: Some(title),
+            description: Some(body),
+            ..Changes::default()
+        };
+        let requester = format!("{}@agents", runs::ROUTINE_USER);
+        let issue = self
+            .write(org_id, Some(user), &requester, None, changes, None)
+            .await?;
+        let (_, home) = self
+            .shell
+            .org_address(org_id)
+            .await?
+            .ok_or_else(Failure::not_found)?;
+        Ok(format!("{home}/issues/{}", issue.identifier()))
     }
 
     pub fn ui(&self) -> Router {
@@ -478,7 +512,7 @@ impl Tracker {
                 "issue.updated"
             },
             issue,
-            json!({ "changes": changes }),
+            json!({ "changes": changes, "by": actor }),
         );
         Ok(())
     }

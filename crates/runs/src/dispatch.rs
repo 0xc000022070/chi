@@ -113,6 +113,7 @@ fn pack(stage: &Path, source: &Path) -> std::io::Result<tokio::process::Child> {
     tokio::process::Command::new("tar")
         .args([
             "--mode=u+w",
+            "--exclude=./.git",
             "--transform",
             "s,^\\.,src,S",
             "-cf",

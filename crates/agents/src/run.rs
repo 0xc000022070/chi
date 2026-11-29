@@ -1,4 +1,9 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -11,6 +16,23 @@ use crate::Job;
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_STDERR: usize = 64 * 1024;
 const ANSWER: &str = "answer.txt";
+const RECIPE_BIN: &str = "/run/chi/bin";
+pub const RECIPE_SOCKET: &str = "/run/chi/recipe.sock";
+const TOOLS: &str = "Read,Edit,Write,Glob,Grep,Bash";
+const ALLOWED: &str = "Read Edit Write Glob Grep Bash(chi-recipe *)";
+
+pub struct Task {
+    pub agent: String,
+    pub model: String,
+    pub prompt: String,
+    pub timeout: i64,
+    pub dir: PathBuf,
+    pub bin: PathBuf,
+    pub socket: PathBuf,
+}
+
+type Env = Vec<(&'static str, OsString)>;
+type Ran = (bool, Vec<u8>, bool, String);
 
 pub enum Stop {
     Cancelled,
@@ -66,6 +88,83 @@ fn invocation(job: &Job) -> (Vec<String>, String) {
     (args, input)
 }
 
+fn task_invocation(task: &Task, sandboxed: bool) -> Vec<String> {
+    let codex = task.agent == "codex";
+    let mut args: Vec<String> = if codex {
+        let isolation: &[&str] = if sandboxed {
+            &["--dangerously-bypass-approvals-and-sandbox"]
+        } else {
+            &["--sandbox", "workspace-write"]
+        };
+        [
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--color",
+            "never",
+        ]
+        .iter()
+        .chain(isolation)
+        .map(|arg| (*arg).to_owned())
+        .collect()
+    } else {
+        [
+            "--print",
+            "--tools",
+            TOOLS,
+            "--allowedTools",
+            ALLOWED,
+            "--permission-mode",
+            "dontAsk",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ]
+        .map(String::from)
+        .into()
+    };
+    if !task.model.is_empty() {
+        args.extend([
+            if codex { "-m" } else { "--model" }.to_owned(),
+            task.model.clone(),
+        ]);
+    }
+    if codex {
+        args.push("-".to_owned());
+    }
+    args
+}
+
+fn recipe_view(task: &Task, sandboxed: bool) -> (Vec<OsString>, Env) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let (bin, socket) = if sandboxed {
+        (PathBuf::from(RECIPE_BIN), PathBuf::from(RECIPE_SOCKET))
+    } else {
+        (task.bin.clone(), task.socket.clone())
+    };
+    let mut joined = bin.into_os_string();
+    joined.push(":");
+    joined.push(path);
+    let binds = if sandboxed {
+        [
+            "--ro-bind".into(),
+            task.bin.clone().into(),
+            RECIPE_BIN.into(),
+            "--bind".into(),
+            task.socket.clone().into(),
+            RECIPE_SOCKET.into(),
+        ]
+        .into()
+    } else {
+        Vec::new()
+    };
+    (
+        binds,
+        vec![("PATH", joined), ("CHI_RECIPE_SOCKET", socket.into())],
+    )
+}
+
 async fn read_capped(
     mut from: impl AsyncRead + Unpin,
     cap: usize,
@@ -84,8 +183,8 @@ async fn read_capped(
 
 /// The CLI sees the store, its scratch dir and `$HOME`, where its login lives, but not chi's data,
 /// credentials or environment. Killing bubblewrap takes every process the CLI started with it.
-fn sandbox(dir: &Path, cli: &Path) -> Vec<std::ffi::OsString> {
-    let mut args: Vec<std::ffi::OsString> = [
+fn sandbox(dir: &Path, cli: &Path, extra: Vec<OsString>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
         "--unshare-all",
         "--share-net",
         "--die-with-parent",
@@ -140,6 +239,7 @@ fn sandbox(dir: &Path, cli: &Path) -> Vec<std::ffi::OsString> {
             args.extend(["--setenv".into(), key, value]);
         }
     }
+    args.extend(extra);
     args.extend([
         "--bind".into(),
         dir.into(),
@@ -157,14 +257,23 @@ async fn execute(
     dir: &Path,
     args: Vec<String>,
     input: String,
-) -> Result<(bool, Vec<u8>, bool, String), String> {
+    (binds, env): (Vec<OsString>, Env),
+) -> Result<Ran, String> {
     let mut command = match bwrap {
         Some(bwrap) => {
+            let mut extra = binds;
+            for (key, value) in env {
+                extra.extend(["--setenv".into(), key.into(), value]);
+            }
             let mut command = Command::new(bwrap);
-            command.args(sandbox(dir, cli));
+            command.args(sandbox(dir, cli, extra));
             command
         }
-        None => Command::new(cli),
+        None => {
+            let mut command = Command::new(cli);
+            command.envs(env);
+            command
+        }
     };
     let mut child = command
         .args(args)
@@ -217,7 +326,7 @@ pub async fn account(
     let args = args.iter().map(|arg| (*arg).to_owned()).collect();
     let outcome = tokio::time::timeout(
         Duration::from_secs(30),
-        execute(bwrap, cli, &dir, args, String::new()),
+        execute(bwrap, cli, &dir, args, String::new(), Default::default()),
     )
     .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -239,7 +348,7 @@ pub fn interactive(
     let mut command = match bwrap {
         Some(bwrap) => {
             let mut command = Command::new(bwrap);
-            command.args(sandbox(&dir, Path::new("script")));
+            command.args(sandbox(&dir, Path::new("script"), Vec::new()));
             command
         }
         None => Command::new("script"),
@@ -264,6 +373,36 @@ pub fn interactive(
     }
 }
 
+fn finished(
+    done: Result<Result<Ran, String>, tokio::time::error::Elapsed>,
+    timeout: i64,
+) -> Result<(Vec<u8>, bool), String> {
+    match done {
+        Err(_) => Err(format!("timed out after {timeout}s")),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok((false, _, _, stderr))) if stderr.is_empty() => {
+            Err("the CLI failed without a message".to_owned())
+        }
+        Ok(Ok((false, _, _, stderr))) => Err(stderr),
+        Ok(Ok((true, stdout, over, _))) => Ok((stdout, over)),
+    }
+}
+
+pub async fn task(bwrap: Option<&Path>, cli: &Path, task: &Task) -> Result<String, String> {
+    let sandboxed = bwrap.is_some();
+    let limit = Duration::from_secs(task.timeout.max(1).unsigned_abs());
+    let running = execute(
+        bwrap,
+        cli,
+        &task.dir,
+        task_invocation(task, sandboxed),
+        task.prompt.clone(),
+        recipe_view(task, sandboxed),
+    );
+    let (stdout, _) = finished(tokio::time::timeout(limit, running).await, task.timeout)?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+}
+
 pub async fn run(
     bwrap: Option<&Path>,
     cli: &Path,
@@ -274,12 +413,10 @@ pub async fn run(
     let (args, input) = invocation(job);
     let limit = Duration::from_secs(job.timeout.max(1).unsigned_abs());
     let outcome = tokio::select! {
-        done = tokio::time::timeout(limit, execute(bwrap, cli, &dir, args, input)) => match done {
-            Err(_) => Err(Stop::Failed(format!("timed out after {}s", job.timeout))),
-            Ok(Err(error)) => Err(Stop::Failed(error)),
-            Ok(Ok((false, _, _, stderr))) => Err(Stop::Failed(if stderr.is_empty() { "the CLI failed without a message".to_owned() } else { stderr })),
-            Ok(Ok((true, _, true, _))) => Err(Stop::Failed("the answer is over 4 MiB".to_owned())),
-            Ok(Ok((true, stdout, false, _))) => {
+        done = tokio::time::timeout(limit, execute(bwrap, cli, &dir, args, input, Default::default())) => match finished(done, job.timeout) {
+            Err(error) => Err(Stop::Failed(error)),
+            Ok((_, true)) => Err(Stop::Failed("the answer is over 4 MiB".to_owned())),
+            Ok((stdout, false)) => {
                 let answer = if job.agent == "codex" { std::fs::read(dir.join(ANSWER)).unwrap_or(stdout) } else { stdout };
                 Ok(String::from_utf8_lossy(&answer).trim().to_owned())
             }
@@ -324,7 +461,7 @@ mod tests {
 
     #[test]
     fn the_sandbox_hides_chi_and_keeps_the_cli_login() {
-        let args: Vec<String> = sandbox(Path::new("/tmp/job"), Path::new("claude"))
+        let args: Vec<String> = sandbox(Path::new("/tmp/job"), Path::new("claude"), Vec::new())
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
@@ -363,6 +500,90 @@ mod tests {
         assert_eq!(args.last().map(String::as_str), Some("-"));
         assert!(args.contains(&"read-only".to_owned()));
         assert_eq!(input, "be brief\n\nhello");
+    }
+
+    #[tokio::test]
+    async fn a_routine_agent_edits_its_checkout_and_finds_chi_recipe() {
+        let dir = std::env::temp_dir().join(format!("chi-task-{}", shell::secret()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = script(
+            "task",
+            "cat > prompt.txt\necho \"$*\" > args.txt\ncommand -v chi-recipe\necho \"$CHI_RECIPE_SOCKET\"",
+        );
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::copy(&cli, dir.join("bin/chi-recipe")).unwrap();
+        let task = Task {
+            agent: "claude".to_owned(),
+            model: String::new(),
+            prompt: "update deps".to_owned(),
+            timeout: 5,
+            dir: dir.clone(),
+            bin: dir.join("bin"),
+            socket: dir.join("recipe.sock"),
+        };
+        let answer = super::task(None, &cli, &task).await.unwrap();
+        assert_eq!(
+            answer,
+            format!(
+                "{}\n{}",
+                dir.join("bin/chi-recipe").display(),
+                dir.join("recipe.sock").display()
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("prompt.txt")).unwrap(),
+            "update deps"
+        );
+        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+        assert!(
+            args.contains("--permission-mode dontAsk") && args.contains("Bash(chi-recipe *)"),
+            "{args}"
+        );
+        let sandboxed = task_invocation(
+            &Task {
+                agent: "codex".to_owned(),
+                ..task
+            },
+            true,
+        );
+        assert!(sandboxed.contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned()));
+        let (binds, _) = recipe_view(
+            &Task {
+                agent: "codex".to_owned(),
+                model: String::new(),
+                prompt: String::new(),
+                timeout: 1,
+                dir: dir.clone(),
+                bin: dir.join("bin"),
+                socket: dir.join("s"),
+            },
+            true,
+        );
+        let argv: Vec<String> = sandbox(&dir, Path::new("codex"), binds)
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let sources = |flags: &[&str]| -> Vec<String> {
+            argv.windows(2)
+                .filter(|w| flags.contains(&w[0].as_str()))
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let mut writable = std::env::var("HOME").into_iter().collect::<Vec<_>>();
+        writable.extend([dir.join("s"), dir.clone()].map(|p| p.display().to_string()));
+        assert_eq!(sources(&["--bind"]), writable);
+        let readable = sources(&["--ro-bind", "--ro-bind-try"]);
+        assert!(
+            readable
+                .iter()
+                .all(|path| ["/nix/store", "/run/current-system", "/bin", "/usr"]
+                    .contains(&path.as_str())
+                    || path.starts_with("/etc/")
+                    || *path == dir.join("bin").display().to_string()),
+            "{readable:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(cli).unwrap();
     }
 
     #[tokio::test]

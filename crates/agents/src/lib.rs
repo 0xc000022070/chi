@@ -2,6 +2,7 @@ mod accounts;
 mod run;
 mod ui;
 
+pub use run::{RECIPE_SOCKET, Task};
 pub use ui::SEARCH_HELP;
 
 use std::{
@@ -264,6 +265,21 @@ impl Agents {
         }
         let _ = self.done.send(id);
         self.shell.publish(org_id, "agents");
+    }
+
+    pub async fn routine(&self, mut task: Task) -> Result<String, String> {
+        let Some((name, model)) = AGENTS.iter().find(|(name, _)| *name == task.agent) else {
+            return Err("agent is claude or codex".to_owned());
+        };
+        if task.model.is_empty() {
+            (*model).clone_into(&mut task.model);
+        }
+        let cli = self
+            .clis
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(name));
+        run::task(self.bwrap.as_deref().map(PathBuf::as_path), &cli, &task).await
     }
 
     pub async fn submit(&self, request: Request) -> Result<i64, Failure> {

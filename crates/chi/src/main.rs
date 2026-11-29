@@ -26,6 +26,7 @@ serve reads its settings from the environment:
   CHI_PHONE              phone CLI that lists devices and installs builds (default: phone from PATH)
   CHI_DEVICES_POLL       seconds between device polls (default 600, at least 60)
 
+chi-recipe <name>, run inside a routine's sandbox through a link named chi-recipe, runs one of its recipes
 passwd reads the new password from stdin, uses CHI_DATA and signs the user out everywhere
 import-linear copies a Linear workspace into the org using LINEAR_API_KEY and CHI_DATA; run it again to update";
 
@@ -79,7 +80,13 @@ async fn serve() -> Result<(), String> {
     let agents = agents::Agents::open(&data, shell.clone())?;
     let builds = builds::Builds::open(&data, shell.clone(), agents.clone())?;
     let devices = devices::Devices::open(&data, shell.clone())?;
-    let runs = runs::Runs::open(&data, shell.clone(), builds.clone(), devices.clone())?;
+    let runs = runs::Runs::open(
+        &data,
+        shell.clone(),
+        builds.clone(),
+        devices.clone(),
+        agents.clone(),
+    )?;
     let tracker = tracker::Tracker::open(
         &data,
         shell.clone(),
@@ -152,6 +159,18 @@ fn import_linear(args: &[String]) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::args()
+        .next()
+        .is_some_and(|zero| zero.rsplit('/').next() == Some("chi-recipe"))
+    {
+        return match runs::chi_recipe(&args) {
+            Ok(status) => ExitCode::from(status),
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let outcome = match args.first().map(String::as_str) {
         Some("serve") => tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

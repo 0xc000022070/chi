@@ -1,6 +1,10 @@
 mod builders;
 mod dispatch;
+mod github;
+mod recipe;
+mod routine;
 mod source;
+mod triggers;
 mod ui;
 
 use std::{
@@ -15,16 +19,20 @@ use devices::{App, Built, Devices, Pipeline};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use shell::{Db, Failure, Repo, Shell, now};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, mpsc};
 
 pub use builders::Builder;
+pub use recipe::chi_recipe;
+pub use routine::Filing;
+pub use triggers::USER as ROUTINE_USER;
 
 const KINDS: [&str; 4] = ["build", "recipe", "routine", "install"];
 const EVERY: Duration = Duration::from_secs(30);
 const TOKEN_TTL: i64 = 4 * 3600;
 const LOCAL: &str = "chimera";
 const LOCAL_SYSTEM: &str = "aarch64-linux";
-const RUN_COLUMNS: &str = "id, org_id, repo_id, kind, name, spec, commit_sha, branch, trigger, status, builder, system, note, build_id, queued_at, started_at, finished_at";
+const AGENT: &str = "agent";
+const RUN_COLUMNS: &str = "id, org_id, repo_id, kind, name, spec, commit_sha, branch, trigger, status, builder, system, note, build_id, queued_at, started_at, finished_at, output, source";
 
 #[derive(Clone)]
 pub struct Run {
@@ -45,10 +53,12 @@ pub struct Run {
     pub queued_at: i64,
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
+    pub output: String,
+    pub source: String,
 }
 
 fn run_row(row: &rusqlite::Row) -> rusqlite::Result<Run> {
-    let (build_id, queued_at, started_at, finished_at) = run_times(row)?;
+    let (build_id, queued_at, started_at, finished_at, output, source) = run_tail(row)?;
     Ok(Run {
         id: row.get(0)?,
         org_id: row.get(1)?,
@@ -67,13 +77,22 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<Run> {
         queued_at,
         started_at,
         finished_at,
+        output,
+        source,
     })
 }
 
-type Times = (Option<i64>, i64, Option<i64>, Option<i64>);
+type Tail = (Option<i64>, i64, Option<i64>, Option<i64>, String, String);
 
-fn run_times(row: &rusqlite::Row) -> rusqlite::Result<Times> {
-    Ok((row.get(13)?, row.get(14)?, row.get(15)?, row.get(16)?))
+fn run_tail(row: &rusqlite::Row) -> rusqlite::Result<Tail> {
+    Ok((
+        row.get(13)?,
+        row.get(14)?,
+        row.get(15)?,
+        row.get(16)?,
+        row.get(17)?,
+        row.get(18)?,
+    ))
 }
 
 pub(crate) fn plain(name: &str) -> bool {
@@ -98,6 +117,26 @@ pub struct Runs {
     done: broadcast::Sender<i64>,
     logs: Arc<PathBuf>,
     stage: Arc<PathBuf>,
+    agents: agents::Agents,
+    filer: mpsc::Sender<Filing>,
+    filings: Arc<Mutex<Option<mpsc::Receiver<Filing>>>>,
+}
+
+#[derive(Default)]
+struct Queued {
+    kind: String,
+    name: String,
+    commit: String,
+    branch: String,
+    trigger: String,
+    spec: String,
+    source: String,
+    build_id: Option<i64>,
+}
+
+/// chimera runs programs unsandboxed with chi's own rights, so it never runs a tree an agent wrote.
+fn agent_tree(source: &str, builder: &str) -> Option<PathBuf> {
+    (!source.is_empty() && builder != LOCAL).then(|| PathBuf::from(source))
 }
 
 fn requeue(conn: &mut Connection) -> rusqlite::Result<usize> {
@@ -196,14 +235,21 @@ impl Runs {
         shell: Shell,
         builds: Builds,
         devices: Devices,
+        agents: agents::Agents,
     ) -> Result<Self, String> {
-        let db = Db::open(&data.join("runs.db"), include_str!("schema.sql"))
-            .map_err(|e| e.to_string())?;
+        let path = data.join("runs.db");
+        let db = Db::open(&path, include_str!("schema.sql")).map_err(|e| e.to_string())?;
+        let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+        for column in ["output", "source"] {
+            shell::add_column(&conn, "runs", column, "TEXT NOT NULL DEFAULT ''")
+                .map_err(|e| e.to_string())?;
+        }
         let (logs, stage) = (data.join("run-logs"), data.join("dispatch"));
         let _ = std::fs::remove_dir_all(&stage);
         for dir in [&logs, &stage, &data.join("builder")] {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
+        let (filer, filings) = mpsc::channel(8);
         let runs = Self {
             db,
             shell,
@@ -217,10 +263,20 @@ impl Runs {
             done: broadcast::channel(64).0,
             logs: Arc::new(logs),
             stage: Arc::new(stage),
+            agents,
+            filer,
+            filings: Arc::new(Mutex::new(Some(filings))),
         };
-        let worker = runs.clone();
-        tokio::spawn(async move { worker.work().await });
+        tokio::spawn(runs.clone().work());
+        tokio::spawn(runs.clone().triggers());
         Ok(runs)
+    }
+
+    pub fn filings(&self) -> Option<mpsc::Receiver<Filing>> {
+        self.filings
+            .lock()
+            .expect("never held across a panic")
+            .take()
     }
 
     pub fn ui(&self) -> axum::Router {
@@ -241,16 +297,43 @@ impl Runs {
                 "unknown kind, or a name or branch that is not plain",
             ));
         }
+        let [kind, name, commit, branch, trigger] =
+            [kind, name, commit, branch, trigger].map(str::to_owned);
+        self.insert(
+            repo,
+            Queued {
+                kind,
+                name,
+                commit,
+                branch,
+                trigger,
+                ..Queued::default()
+            },
+        )
+        .await
+    }
+
+    async fn insert(&self, repo: &Repo, queued: Queued) -> Result<i64, Failure> {
         let (org_id, repo_id) = (repo.org_id, repo.id);
-        let fields = [kind, name, commit, branch, trigger].map(str::to_owned);
         let id = self
             .db
             .call(move |conn| {
-                let [kind, name, commit, branch, trigger] = fields;
                 conn.execute(
-                    "INSERT INTO runs (org_id, repo_id, kind, name, commit_sha, branch, trigger, status, queued_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8)",
-                    (org_id, repo_id, kind, name, commit, branch, trigger, now()),
+                    "INSERT INTO runs (org_id, repo_id, kind, name, commit_sha, branch, trigger, spec, source, build_id, status, queued_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', ?11)",
+                    rusqlite::params![
+                        org_id,
+                        repo_id,
+                        queued.kind,
+                        queued.name,
+                        queued.commit,
+                        queued.branch,
+                        queued.trigger,
+                        queued.spec,
+                        queued.source,
+                        queued.build_id,
+                        now()
+                    ],
                 )?;
                 Ok(conn.last_insert_rowid())
             })
@@ -279,6 +362,7 @@ impl Runs {
         for repo in &repos {
             self.enqueue(repo, "build", "", commit, branch, "push")
                 .await?;
+            self.learn(repo, branch, commit, event);
         }
         Ok(repos.len())
     }
@@ -366,6 +450,7 @@ impl Runs {
                 self.set(&run, "failed", error, None).await?;
             }
         }
+        self.place_routine().await?;
         let ready = self
             .select("status = 'queued' AND spec != '' AND kind IN ('build', 'recipe')")
             .await?;
@@ -428,6 +513,30 @@ impl Runs {
             None if run.note != "no builder online" => {
                 self.set(&run, "queued", "no builder online".to_owned(), None)
                     .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    async fn place_routine(&self) -> Result<(), Failure> {
+        if self
+            .busy
+            .lock()
+            .expect("never held across a panic")
+            .contains(AGENT)
+        {
+            return Ok(());
+        }
+        let queued = self
+            .select("status = 'queued' AND kind = 'routine'")
+            .await?;
+        match queued.into_iter().next() {
+            Some(run) => {
+                let agent = Builder {
+                    name: AGENT.to_owned(),
+                    ..self.local()
+                };
+                self.start(run, agent).await
             }
             None => Ok(()),
         }
@@ -542,15 +651,7 @@ impl Runs {
         self.shell.publish(run.org_id, "runs");
         let runs = self.clone();
         tokio::spawn(async move {
-            let (status, note, build_id) = match runs.execute(&run, &builder).await {
-                Ok((true, build_id)) => ("done", String::new(), build_id),
-                Ok((false, build_id)) => (
-                    "failed",
-                    "the program failed: see the log".to_owned(),
-                    build_id,
-                ),
-                Err(error) => ("failed", error, None),
-            };
+            let (status, note, build_id) = runs.outcome(&run, &builder).await;
             let _ = tokio::fs::remove_dir_all(runs.stage.join(run.id.to_string())).await;
             if let Err(Failure(_, message)) = runs.set(&run, status, note, build_id).await {
                 eprintln!("runs: run {} not saved: {message}", run.id);
@@ -563,6 +664,24 @@ impl Runs {
             runs.wake.notify_one();
         });
         Ok(())
+    }
+
+    async fn outcome(&self, run: &Run, builder: &Builder) -> (&'static str, String, Option<i64>) {
+        if run.kind == "routine" {
+            return match self.routine(run).await {
+                Ok(note) => ("done", note, None),
+                Err(error) => ("failed", error, None),
+            };
+        }
+        match self.execute(run, builder).await {
+            Ok((true, build_id)) => ("done", String::new(), build_id),
+            Ok((false, build_id)) => (
+                "failed",
+                "the program failed: see the log".to_owned(),
+                build_id,
+            ),
+            Err(error) => ("failed", error, None),
+        }
     }
 
     async fn execute(&self, run: &Run, builder: &Builder) -> Result<(bool, Option<i64>), String> {
@@ -596,7 +715,10 @@ impl Runs {
             id: run.id,
             build,
             name: run.name.clone(),
-            source: source::prefetch(&self.nix, &slug, &run.commit).await?,
+            source: match agent_tree(&run.source, &builder.name) {
+                Some(checkout) => checkout,
+                None => source::prefetch(&self.nix, &slug, &run.commit).await?,
+            },
             commit_count: source::commit_count(&slug, &run.commit).await?,
             slug,
             commit: run.commit.clone(),
@@ -743,6 +865,13 @@ mod tests {
             ),
             ("dev", "development", 3)
         );
+    }
+
+    #[test]
+    fn only_remote_builders_get_the_agent_tree() {
+        assert_eq!(agent_tree("/w", "nyx"), Some(PathBuf::from("/w")));
+        assert_eq!(agent_tree("/w", LOCAL), None);
+        assert_eq!(agent_tree("", "nyx"), None);
     }
 
     #[test]
