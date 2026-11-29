@@ -194,10 +194,28 @@ fn prompt(text: &str) -> (Option<String>, Option<String>) {
     (url, code)
 }
 
-fn exited(status: std::io::Result<std::process::ExitStatus>) -> String {
+fn last_said(text: &str, entered: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .rev()
+        .find(|line| {
+            !line.is_empty()
+                && (entered.is_empty() || !line.contains(entered))
+                && prompt(line).1.is_none()
+                && line
+                    .split_whitespace()
+                    .all(|word| word.len() < 32 && !word.contains("://"))
+        })
+        .map(|line| line.chars().take(200).collect())
+}
+
+fn exited(status: std::io::Result<std::process::ExitStatus>, seen: &[u8], entered: &str) -> String {
     match status.map(|status| status.code()) {
         Ok(Some(0)) => "succeeded".to_owned(),
-        Ok(Some(code)) => format!("failed: the CLI exited with status {code}"),
+        Ok(Some(code)) => match last_said(&plain(seen), entered) {
+            Some(line) => format!("failed: the CLI exited with status {code}: {line}"),
+            None => format!("failed: the CLI exited with status {code}"),
+        },
         _ => "failed: the CLI was killed".to_owned(),
     }
 }
@@ -390,8 +408,10 @@ impl Agents {
         let deadline = tokio::time::sleep(self.accounts.ttl);
         tokio::pin!(deadline);
         let (mut seen, mut buf, mut reading) = (Vec::new(), [0u8; 4096], true);
+        let mut entered = String::new();
         let outcome = loop {
             tokio::select! {
+                biased;
                 read = stdout.read(&mut buf), if reading => match read {
                     Ok(0) | Err(_) => reading = false,
                     Ok(n) => {
@@ -407,8 +427,9 @@ impl Agents {
                     if let Some(stdin) = stdin.as_mut() {
                         let _ = stdin.write_all(format!("{code}\r").as_bytes()).await;
                     }
+                    entered = code;
                 }
-                status = child.wait() => break exited(status),
+                status = child.wait() => break exited(status, &seen, &entered),
                 () = &mut deadline => break format!("timed out after {}s", self.accounts.ttl.as_secs()),
                 _ = &mut cancelled => break "cancelled".to_owned(),
             }
@@ -549,7 +570,10 @@ mod tests {
             ),
         );
         let fake = dir.join("claude");
-        executable(&fake, &format!("echo $$ > {}/pid\n{cli}", dir.display()));
+        executable(
+            &fake,
+            &format!("echo $$ > {0}/pid\nenv > {0}/env\n{cli}", dir.display()),
+        );
         let shell = shell::Shell::open(&dir, "http://chi.test", vec![hook]).unwrap();
         let user_id = shell.ensure_user("owner@chi.test").await.unwrap();
         shell::set_password(&dir, "owner@chi.test", PASSWORD).unwrap();
@@ -648,6 +672,22 @@ esac"#;
                 Some("https://auth.openai.com/codex/device".to_owned()),
                 Some("AB12-CD34E".to_owned())
             )
+        );
+    }
+
+    #[test]
+    fn a_failure_keeps_the_last_line_but_no_link_code_or_token() {
+        use std::os::unix::process::ExitStatusExt;
+        let failed = || Ok(std::process::ExitStatus::from_raw(256));
+        let claude = b"visit:\r\nhttps://claude.ai/oauth/authorize?x=1\r\nPaste code here if prompted > abc#def\r\nOAuth error: Request failed with status code 400\r\nsk-ant-oat01-0123456789abcdef0123456789abcdef\r\n";
+        assert_eq!(
+            exited(failed(), claude, "abc#def"),
+            "failed: the CLI exited with status 1: OAuth error: Request failed with status code 400"
+        );
+        let codex = b"https://auth.openai.com/codex/device\r\n   AB12-CD34E\r\n";
+        assert_eq!(
+            exited(failed(), codex, ""),
+            "failed: the CLI exited with status 1"
         );
     }
 
@@ -792,6 +832,11 @@ esac"#;
         };
         until(|| view().outcome.is_some()).await;
         assert_eq!(view().outcome.as_deref(), Some("timed out after 1s"));
+        assert!(
+            !std::fs::read_to_string(bench.dir.join("env"))
+                .unwrap()
+                .contains("CARGO_MANIFEST_DIR")
+        );
         let pid = std::fs::read_to_string(bench.dir.join("pid")).unwrap();
         until(|| !std::path::Path::new(&format!("/proc/{}", pid.trim())).exists()).await;
         until(|| events(&bench).contains("timed out")).await;

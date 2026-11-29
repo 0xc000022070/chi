@@ -317,7 +317,10 @@ public final class Main extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             String scheme = request.getUrl().getScheme();
-            if ("https".equals(scheme) || "http".equals(scheme)) {
+            String from = view.getUrl();
+            boolean leaves = from != null && HOST.equals(Uri.parse(from).getHost())
+                    && !HOST.equals(request.getUrl().getHost()) && !request.isRedirect();
+            if (("https".equals(scheme) || "http".equals(scheme)) && !leaves) {
                 return false;
             }
             try {

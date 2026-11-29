@@ -24,7 +24,7 @@ main{max-width:880px;margin:0 auto;padding:32px 16px 96px}
 h1{font-size:28px;line-height:1.2;font-weight:600;letter-spacing:-.02em;margin:0 0 16px;overflow-wrap:anywhere}
 h2{font-size:20px;line-height:1.3;font-weight:600;letter-spacing:-.01em;margin:48px 0 12px}
 p{margin:0 0 16px}
-main a:not(.row){color:var(--link);text-underline-offset:3px}
+main a:not(.row){color:var(--link);text-underline-offset:3px;overflow-wrap:anywhere}
 .row{display:block;margin:0 -12px;padding:16px 12px;border-bottom:1px solid var(--line);text-decoration:none}
 a.row{transition:background .15s}
 a.row:hover{background:var(--surface);border-radius:6px;border-color:transparent}
@@ -58,7 +58,7 @@ input,select{height:48px;max-width:100%;padding:0 12px;background:var(--bg);tran
 input:hover,select:hover{border-color:var(--muted)}
 input::placeholder{color:var(--muted)}
 label input,label select,input[type=search]{display:block;width:100%;margin-top:4px}
-main>form{margin:16px 0}
+main>form,[data-live]>form{margin:16px 0}
 main>form:first-child{margin-top:0}
 form.stack{max-width:420px}
 .row .inline{display:inline-block;margin-top:8px}

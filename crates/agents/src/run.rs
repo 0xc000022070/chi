@@ -181,6 +181,21 @@ async fn read_capped(
     }
 }
 
+fn environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let mut kept: Vec<(OsString, OsString)> = vars
+        .filter(|(key, _)| {
+            let name = key.to_string_lossy();
+            ["PATH", "HOME", "LANG", "TERM"].contains(&name.as_ref())
+                || (["ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+                    && !["CLAUDE_CONFIG_DIR", "CODEX_HOME"].contains(&name.as_ref()))
+        })
+        .collect();
+    kept.push(("SHELL".into(), "/bin/sh".into()));
+    kept
+}
+
 /// The CLI sees the store, its scratch dir and `$HOME`, where its login lives, but not chi's data,
 /// credentials or environment. Killing bubblewrap takes every process the CLI started with it.
 fn sandbox(dir: &Path, cli: &Path, extra: Vec<OsString>) -> Vec<OsString> {
@@ -208,9 +223,6 @@ fn sandbox(dir: &Path, cli: &Path, extra: Vec<OsString>) -> Vec<OsString> {
         "/dev",
         "--tmpfs",
         "/tmp",
-        "--setenv",
-        "SHELL",
-        "/bin/sh",
     ]
     .map(Into::into)
     .into();
@@ -226,18 +238,11 @@ fn sandbox(dir: &Path, cli: &Path, extra: Vec<OsString>) -> Vec<OsString> {
         let path = format!("/etc/{etc}");
         args.extend(["--ro-bind-try".into(), path.clone().into(), path.into()]);
     }
-    for (key, value) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        let kept = ["PATH", "HOME", "LANG", "TERM"].contains(&name.as_ref())
-            || ["ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix));
-        if kept {
-            if name == "HOME" {
-                args.extend(["--bind".into(), value.clone(), value.clone()]);
-            }
-            args.extend(["--setenv".into(), key, value]);
+    for (key, value) in environment(std::env::vars_os()) {
+        if key == "HOME" {
+            args.extend(["--bind".into(), value.clone(), value.clone()]);
         }
+        args.extend(["--setenv".into(), key, value]);
     }
     args.extend(extra);
     args.extend([
@@ -271,7 +276,10 @@ async fn execute(
         }
         None => {
             let mut command = Command::new(cli);
-            command.envs(env);
+            command
+                .env_clear()
+                .envs(environment(std::env::vars_os()))
+                .envs(env);
             command
         }
     };
@@ -351,13 +359,16 @@ pub fn interactive(
             command.args(sandbox(&dir, Path::new("script"), Vec::new()));
             command
         }
-        None => Command::new("script"),
+        None => {
+            let mut command = Command::new("script");
+            command.env_clear().envs(environment(std::env::vars_os()));
+            command
+        }
     };
     let spawned = command
         .args(["-qfe", "-E", "never", "-c"])
         .arg(format!("stty cols 4000 rows 50; exec {line}"))
         .arg("/dev/null")
-        .env("SHELL", "/bin/sh")
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -476,6 +487,45 @@ mod tests {
         );
         assert_eq!(args.last().map(String::as_str), Some("claude"));
         assert!(args.contains(&"--clearenv".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn only_the_cli_variables_reach_it_and_none_moves_its_login() {
+        let vars = [
+            "HOME",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "OPENAI_API_KEY",
+            "CHI_SECRET",
+        ]
+        .map(|name| (OsString::from(name), OsString::from("v")));
+        let kept: Vec<_> = environment(vars.into_iter())
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(
+            kept,
+            ["HOME", "CLAUDE_CODE_USE_BEDROCK", "OPENAI_API_KEY", "SHELL"]
+        );
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let env = script("env", "env");
+        let (_, out, _, _) = execute(
+            None,
+            &env,
+            Path::new("/tmp"),
+            Vec::new(),
+            String::new(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("SHELL=/bin/sh") && !out.contains("CARGO_MANIFEST_DIR"),
+            "{out}"
+        );
+        std::fs::remove_file(env).unwrap();
     }
 
     #[test]
