@@ -409,6 +409,12 @@ impl Agents {
                 self.shell.clone(),
                 shell::bearer,
             ))
+            .merge(
+                ui::account_routes().route_layer(middleware::from_fn_with_state(
+                    self.shell.clone(),
+                    shell::visit,
+                )),
+            )
             .with_state(self.clone())
     }
 

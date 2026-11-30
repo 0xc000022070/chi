@@ -18,7 +18,8 @@ use crate::{
     url_encode,
 };
 
-const RESERVED: [&str; 11] = [
+const RESERVED: [&str; 12] = [
+    "agents",
     "api",
     "login",
     "logout",
@@ -40,8 +41,8 @@ const INVITE_TTL: i64 = 7 * 86_400;
 pub(crate) const MIN_PASSWORD: usize = 10;
 
 #[derive(Clone)]
-pub(crate) struct Visit {
-    pub(crate) user: Option<SessionUser>,
+pub struct Visit {
+    pub user: Option<SessionUser>,
     token_hash: Option<String>,
 }
 
@@ -190,7 +191,7 @@ fn font(bytes: &'static [u8]) -> Response {
 
 const NO_PROXY_REWRITES: HeaderValue = HeaderValue::from_static("private, no-transform");
 
-async fn visit(State(shell): State<Shell>, mut req: Request, next: Next) -> Response {
+pub async fn visit(State(shell): State<Shell>, mut req: Request, next: Next) -> Response {
     let token_hash = session_token(req.headers()).map(|token| sha256_hex(token.as_bytes()));
     let user = match token_hash.clone() {
         Some(hash) => match shell
@@ -371,6 +372,7 @@ async fn home(
                 }
             }
             @if admin {
+                p { a href="/agents/accounts" { "agent accounts" } }
                 details.add {
                     summary { "New org" }
                     form.stack method="post" action="/orgs" {

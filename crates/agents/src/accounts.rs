@@ -6,7 +6,7 @@ use std::{
 
 use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::{Value, json};
-use shell::{Ctx, Failure, Limiter, Role};
+use shell::{Failure, Limiter, SessionUser};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
@@ -62,7 +62,7 @@ impl Accounts {
             .expect("no holder of the login slot panics")
     }
 
-    fn saw(&self, id: &str, seen: &[u8]) -> bool {
+    fn saw(&self, id: &str, seen: &[u8]) {
         let complete = seen
             .iter()
             .rposition(|b| *b == b'\n')
@@ -70,17 +70,14 @@ impl Accounts {
         let (url, code) = prompt(&plain(complete));
         let mut slot = self.slot();
         let Some(login) = slot.as_mut().filter(|login| login.id == id) else {
-            return false;
+            return;
         };
-        let fresh =
-            (login.url.is_empty() && url.is_some()) || (login.code.is_empty() && code.is_some());
         if login.url.is_empty() {
             login.url = url.unwrap_or_default();
         }
         if login.code.is_empty() {
             login.code = code.unwrap_or_default();
         }
-        fresh
     }
 
     fn finish(&self, id: &str, outcome: &str) {
@@ -93,11 +90,11 @@ impl Accounts {
         }
     }
 
-    pub(crate) fn view(&self, ctx: &Ctx, headers: &HeaderMap) -> Option<Result<View, ()>> {
+    pub(crate) fn view(&self, user: &SessionUser, headers: &HeaderMap) -> Option<Result<View, ()>> {
         let session = shell::session_hash(headers)?;
         let slot = self.slot();
         let login = slot.as_ref()?;
-        if login.session != session || login.user_id != ctx.user_id {
+        if login.session != session || login.user_id != user.user_id {
             return login.outcome.is_none().then_some(Err(()));
         }
         Some(Ok(View {
@@ -143,14 +140,20 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
     }
 }
 
-fn check(ctx: &Ctx, headers: &HeaderMap) -> Result<String, Failure> {
+pub(crate) fn admin(user: &SessionUser) -> bool {
+    user.admin && user.provider.is_none()
+}
+
+fn check(user: &SessionUser, headers: &HeaderMap) -> Result<String, Failure> {
     if !same_origin(headers) {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
             "cross-origin request refused",
         ));
     }
-    ctx.require(Role::Owner)?;
+    if !admin(user) {
+        return Err(Failure::forbidden());
+    }
     shell::session_hash(headers).ok_or_else(Failure::forbidden)
 }
 
@@ -229,9 +232,9 @@ impl Agents {
             .unwrap_or_else(|| PathBuf::from(agent))
     }
 
-    fn account_event(&self, ctx: &Ctx, kind: &str, agent: &str, outcome: &str) {
+    fn account_event(&self, user: &SessionUser, kind: &str, agent: &str, outcome: &str) {
         let shell = self.shell.clone();
-        let event = json!({ "type": kind, "org": ctx.slug, "agent": agent, "by": ctx.email, "outcome": outcome });
+        let event = json!({ "type": kind, "agent": agent, "by": user.email, "outcome": outcome });
         tokio::spawn(async move {
             shell.run_hooks(&event).await;
         });
@@ -239,14 +242,14 @@ impl Agents {
 
     async fn reauth(
         &self,
-        ctx: &Ctx,
+        user: &SessionUser,
         headers: &HeaderMap,
         kind: &str,
         agent: &str,
     ) -> Result<String, Failure> {
         let gate = async {
-            let session = check(ctx, headers)?;
-            if !self.accounts.attempts.allow(&ctx.user_id.to_string()) {
+            let session = check(user, headers)?;
+            if !self.accounts.attempts.allow(&user.user_id.to_string()) {
                 return Err(Failure::new(
                     StatusCode::TOO_MANY_REQUESTS,
                     "too many account attempts, wait a few minutes",
@@ -270,7 +273,7 @@ impl Agents {
             } else {
                 reason
             };
-            self.account_event(ctx, kind, agent, &format!("refused: {reason}"));
+            self.account_event(user, kind, agent, &format!("refused: {reason}"));
         }
         gate
     }
@@ -289,7 +292,7 @@ impl Agents {
                 )),
                 (false, _) => Err((
                     "not logged in".to_owned(),
-                    "log in on agents/accounts".to_owned(),
+                    "log in on /agents/accounts".to_owned(),
                 )),
             };
             checks.push(shell::Check::new("agents", agent, outcome));
@@ -330,13 +333,13 @@ impl Agents {
 
     pub(crate) async fn begin_login(
         &self,
-        ctx: &Ctx,
+        user: &SessionUser,
         headers: &HeaderMap,
         agent: &str,
     ) -> Result<(), Failure> {
         let args = command(agent, "login")
             .ok_or_else(|| Failure::bad_request("agent is claude or codex"))?;
-        let session = self.reauth(ctx, headers, "account.login", agent).await?;
+        let session = self.reauth(user, headers, "account.login", agent).await?;
         let id = shell::secret();
         let (input, typed) = mpsc::channel(1);
         let (cancel, cancelled) = oneshot::channel();
@@ -345,7 +348,7 @@ impl Agents {
             if slot.as_ref().is_some_and(|login| login.outcome.is_none()) {
                 drop(slot);
                 self.account_event(
-                    ctx,
+                    user,
                     "account.login",
                     agent,
                     "refused: another login is running",
@@ -357,7 +360,7 @@ impl Agents {
             }
             *slot = Some(Login {
                 id: id.clone(),
-                user_id: ctx.user_id,
+                user_id: user.user_id,
                 session,
                 agent: agent.to_owned(),
                 url: String::new(),
@@ -377,7 +380,7 @@ impl Agents {
                 eprintln!("agents: account login could not start: {error}");
                 self.accounts.finish(&id, "failed: the CLI could not start");
                 self.account_event(
-                    ctx,
+                    user,
                     "account.login",
                     agent,
                     "failed: the CLI could not start",
@@ -388,17 +391,17 @@ impl Agents {
                 ));
             }
         };
-        self.account_event(ctx, "account.login", agent, "started");
+        self.account_event(user, "account.login", agent, "started");
         tokio::spawn(
             self.clone()
-                .drive(ctx.clone(), id, child, dir, typed, cancelled),
+                .drive(user.clone(), id, child, dir, typed, cancelled),
         );
         Ok(())
     }
 
     async fn drive(
         self,
-        ctx: Ctx,
+        user: SessionUser,
         id: String,
         mut child: Child,
         dir: PathBuf,
@@ -419,9 +422,7 @@ impl Agents {
                     Ok(n) => {
                         if seen.len() < MAX_PROMPT {
                             seen.extend_from_slice(&buf[..n]);
-                            if self.accounts.saw(&id, &seen) {
-                                self.shell.publish(ctx.org_id, "accounts");
-                            }
+                            self.accounts.saw(&id, &seen);
                         }
                     }
                 },
@@ -446,24 +447,23 @@ impl Agents {
             .map(|login| login.agent.clone())
             .unwrap_or_default();
         self.accounts.finish(&id, &outcome);
-        self.account_event(&ctx, "account.login", &agent, &outcome);
-        self.shell.publish(ctx.org_id, "accounts");
+        self.account_event(&user, "account.login", &agent, &outcome);
     }
 
     fn own_login<T>(
         &self,
-        ctx: &Ctx,
+        user: &SessionUser,
         headers: &HeaderMap,
         id: &str,
         take: impl FnOnce(&mut Login) -> Option<T>,
     ) -> Result<T, Failure> {
-        let session = check(ctx, headers)?;
+        let session = check(user, headers)?;
         let mut slot = self.accounts.slot();
         slot.as_mut()
             .filter(|login| {
                 login.id == id
                     && login.session == session
-                    && login.user_id == ctx.user_id
+                    && login.user_id == user.user_id
                     && login.outcome.is_none()
             })
             .and_then(take)
@@ -477,7 +477,7 @@ impl Agents {
 
     pub(crate) async fn login_code(
         &self,
-        ctx: &Ctx,
+        user: &SessionUser,
         headers: &HeaderMap,
         id: &str,
         code: &str,
@@ -488,7 +488,7 @@ impl Agents {
                 "paste the code the sign-in page shows",
             ));
         }
-        let input = self.own_login(ctx, headers, id, |login| login.input.take())?;
+        let input = self.own_login(user, headers, id, |login| login.input.take())?;
         input
             .send(code.to_owned())
             .await
@@ -497,24 +497,24 @@ impl Agents {
 
     pub(crate) fn login_cancel(
         &self,
-        ctx: &Ctx,
+        user: &SessionUser,
         headers: &HeaderMap,
         id: &str,
     ) -> Result<(), Failure> {
-        let cancel = self.own_login(ctx, headers, id, |login| login.cancel.take())?;
+        let cancel = self.own_login(user, headers, id, |login| login.cancel.take())?;
         let _ = cancel.send(());
         Ok(())
     }
 
     pub(crate) async fn logout(
         &self,
-        ctx: &Ctx,
+        user: &SessionUser,
         headers: &HeaderMap,
         agent: &str,
     ) -> Result<(), Failure> {
         let args = command(agent, "logout")
             .ok_or_else(|| Failure::bad_request("agent is claude or codex"))?;
-        self.reauth(ctx, headers, "account.logout", agent).await?;
+        self.reauth(user, headers, "account.logout", agent).await?;
         let outcome = match run::account(
             self.bwrap.as_deref().map(PathBuf::as_path),
             &self.cli(agent),
@@ -526,8 +526,7 @@ impl Agents {
             Ok((false, _, _)) => "failed: the CLI exited with an error".to_owned(),
             Err(_) => "failed: the CLI did not run".to_owned(),
         };
-        self.account_event(ctx, "account.logout", agent, &outcome);
-        self.shell.publish(ctx.org_id, "accounts");
+        self.account_event(user, "account.logout", agent, &outcome);
         if outcome == "succeeded" {
             Ok(())
         } else {
@@ -546,7 +545,7 @@ mod tests {
 
     struct Bench {
         agents: Agents,
-        owner: Ctx,
+        owner: SessionUser,
         dir: PathBuf,
     }
 
@@ -578,13 +577,11 @@ mod tests {
         agents.clis = Arc::new([("claude", fake.clone()), ("codex", fake)].into());
         agents.bwrap = None;
         agents.accounts = Accounts::new(ttl);
-        let owner = Ctx {
-            org_id: 1,
-            org_name: "o".to_owned(),
-            slug: "o".to_owned(),
+        let owner = SessionUser {
             user_id,
             email: "owner@chi.test".to_owned(),
-            role: Role::Owner,
+            admin: true,
+            provider: None,
         };
         Bench { agents, owner, dir }
     }
@@ -641,30 +638,29 @@ mod tests {
 esac"#;
 
     #[test]
-    fn only_an_owner_on_the_same_origin_passes() {
-        let ctx = |role| Ctx {
-            org_id: 1,
-            org_name: String::new(),
-            slug: String::new(),
+    fn only_a_native_suite_admin_on_the_same_origin_passes() {
+        let user = |admin, provider| SessionUser {
             user_id: 1,
             email: String::new(),
-            role,
+            admin,
+            provider,
         };
-        assert!(check(&ctx(Role::Owner), &headers("chi_session=a", &[])).is_ok());
-        for role in [Role::Viewer, Role::Maintainer] {
-            assert!(check(&ctx(role), &headers("chi_session=a", &[])).is_err());
+        let admin = user(true, None);
+        assert!(check(&admin, &headers("chi_session=a", &[])).is_ok());
+        for refused in [user(false, None), user(true, Some((1, 1, true)))] {
+            assert!(check(&refused, &headers("chi_session=a", &[])).is_err());
         }
         assert!(
             check(
-                &ctx(Role::Owner),
+                &admin,
                 &headers("chi_session=a", &[("origin", "https://evil.test")])
             )
             .is_err()
         );
         let mut no_origin = headers("chi_session=a", &[]);
         no_origin.remove("origin");
-        assert!(check(&ctx(Role::Owner), &no_origin).is_err());
-        assert!(check(&ctx(Role::Owner), &headers("other=a", &[])).is_err());
+        assert!(check(&admin, &no_origin).is_err());
+        assert!(check(&admin, &headers("other=a", &[])).is_err());
     }
 
     #[test]

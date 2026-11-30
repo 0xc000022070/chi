@@ -2,16 +2,17 @@ use axum::{
     Extension, Form, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
-    response::{Html, Redirect},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use maud::html;
+use maud::{PreEscaped, html};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, ago, org_page, utc};
+use shell::{Ctx, Failure, Role, Visit, ago, hub_page, org_page, utc};
 
 use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Request};
 
 const BASE: &str = "agents";
+const ACCOUNTS: &str = "/agents/accounts";
 const TABS: [&str; 6] = ["", "queued", "running", "done", "failed", "cancelled"];
 
 pub fn routes() -> Router<Agents> {
@@ -20,10 +21,14 @@ pub fn routes() -> Router<Agents> {
         .route("/{id}", get(job))
         .route("/{id}/cancel", post(cancel))
         .route("/{id}/retry", post(retry))
-        .route("/accounts", get(account_page))
-        .route("/accounts/{agent}/{action}", post(account_action))
-        .route("/accounts/session/{id}/code", post(account_code))
-        .route("/accounts/session/{id}/cancel", post(account_cancel))
+}
+
+pub fn account_routes() -> Router<Agents> {
+    Router::new()
+        .route(ACCOUNTS, get(account_page))
+        .route("/agents/accounts/{agent}/{action}", post(account_action))
+        .route("/agents/accounts/session/{id}/code", post(account_code))
+        .route("/agents/accounts/session/{id}/cancel", post(account_cancel))
 }
 
 impl Agents {
@@ -55,6 +60,7 @@ struct Tab {
 async fn jobs(
     State(agents): State<Agents>,
     Extension(ctx): Extension<Ctx>,
+    Extension(visit): Extension<Visit>,
     Query(Tab { status }): Query<Tab>,
 ) -> Result<Html<String>, Failure> {
     let rows = agents.jobs(ctx.org_id, &status, 200).await?;
@@ -67,7 +73,7 @@ async fn jobs(
                     a href={ (BASE) "?status=" (tab) } aria-current=[(tab == status).then_some("page")] { (if tab.is_empty() { "all" } else { tab }) }
                 }
             }
-            @if ctx.role >= Role::Owner { p { a href={ (BASE) "/accounts" } { "agent accounts" } } }
+            @if visit.user.as_ref().is_some_and(crate::accounts::admin) { p { a href=(ACCOUNTS) { "agent accounts" } } }
             @if ctx.role >= Role::Maintainer {
                 details {
                     summary data-key="c" { "new job" }
@@ -207,77 +213,86 @@ async fn retry(
 
 async fn account_page(
     State(agents): State<Agents>,
-    Extension(ctx): Extension<Ctx>,
+    Extension(visit): Extension<Visit>,
     headers: HeaderMap,
-) -> Result<Html<String>, Failure> {
-    ctx.require(Role::Owner)?;
+) -> Result<Response, Failure> {
+    let Some(user) = visit.user else {
+        return Ok(
+            Redirect::to(&format!("/login?next={}", shell::url_encode(ACCOUNTS))).into_response(),
+        );
+    };
+    if !crate::accounts::admin(&user) {
+        return Err(Failure::forbidden());
+    }
     let (claude, codex) = tokio::join!(
         agents.account_status("claude"),
         agents.account_status("codex")
     );
-    let login = agents.accounts.view(&ctx, &headers);
+    let login = agents.accounts.view(&user, &headers);
     let fresh = agents.shell.fresh_sign_in(&headers).await?;
-    Ok(org_page(
-        &ctx,
+    let running = matches!(&login, Some(Ok(view)) if view.outcome.is_none());
+    Ok(hub_page(
         "agent accounts",
+        true,
         html! {
             h1 { "agent accounts" }
-            div data-live="accounts" {
-                @match &login {
-                    Some(Err(())) => p.dim { "Another sign-in is running an account login." },
-                    Some(Ok(view)) => {
-                        h2 { (view.agent) " login" }
-                        @if let Some(outcome) = &view.outcome {
-                            p { "Login " (outcome) "." }
-                        } @else {
-                            @if !view.url.is_empty() { p { "Open " a href=(view.url) target="_blank" rel="noopener noreferrer" { (view.url) } } }
-                            @if !view.code.is_empty() { p { "and enter the code " code { (view.code) } } }
-                            @if view.url.is_empty() && view.code.is_empty() { p.dim { "Waiting for the CLI..." } }
-                            @if view.awaiting_code {
-                                form method="post" action={ (BASE) "/accounts/session/" (view.id) "/code" } {
-                                    label { "code " input name="code" autocomplete="off" required; }
-                                    button { "submit" }
-                                }
+            @if running { script { (PreEscaped("setTimeout(function reload(){document.activeElement.matches('input')?setTimeout(reload,3000):location.reload()},3000)")) } }
+            @match &login {
+                Some(Err(())) => p.dim { "Another sign-in is running an account login." },
+                Some(Ok(view)) => {
+                    h2 { (view.agent) " login" }
+                    @if let Some(outcome) = &view.outcome {
+                        p { "Login " (outcome) "." }
+                    } @else {
+                        @if !view.url.is_empty() { p { "Open " a href=(view.url) target="_blank" rel="noopener noreferrer" { (view.url) } } }
+                        @if !view.code.is_empty() { p { "and enter the code " code { (view.code) } } }
+                        @if view.url.is_empty() && view.code.is_empty() { p.dim { "Waiting for the CLI..." } }
+                        @if view.awaiting_code {
+                            form method="post" action={ (ACCOUNTS) "/session/" (view.id) "/code" } {
+                                label { "code " input name="code" autocomplete="off" required; }
+                                button { "submit" }
                             }
-                            form method="post" action={ (BASE) "/accounts/session/" (view.id) "/cancel" } { button { "cancel" } }
                         }
-                    },
-                    None => {},
-                }
-                @for (name, (logged_in, label)) in [("claude", &claude), ("codex", &codex)] {
-                    h2 { (name) }
-                    p {
-                        @if *logged_in { "logged in" @if !label.is_empty() { " · " (label) } } @else { "not logged in" }
+                        form method="post" action={ (ACCOUNTS) "/session/" (view.id) "/cancel" } { button { "cancel" } }
                     }
-                    @let action = if *logged_in { "logout" } else { "login" };
-                    @if fresh {
-                        form method="post" action={ (BASE) "/accounts/" (name) "/" (action) } {
-                            button { (if *logged_in { "log out" } else { "log in" }) }
-                        }
-                    }
+                },
+                None => {},
+            }
+            @for (name, (logged_in, label)) in [("claude", &claude), ("codex", &codex)] {
+                h2 { (name) }
+                p {
+                    @if *logged_in { "logged in" @if !label.is_empty() { " · " (label) } } @else { "not logged in" }
                 }
-                @if !fresh {
-                    form method="post" action={ "/logout?next=" (shell::url_encode(&ctx.href(&format!("/{BASE}/accounts")))) } {
-                        (crate::accounts::STALE) " " button { "sign out" }
+                @let action = if *logged_in { "logout" } else { "login" };
+                @if fresh {
+                    form method="post" action={ (ACCOUNTS) "/" (name) "/" (action) } {
+                        button { (if *logged_in { "log out" } else { "log in" }) }
                     }
                 }
             }
+            @if !fresh {
+                form method="post" action={ "/logout?next=" (shell::url_encode(ACCOUNTS)) } {
+                    (crate::accounts::STALE) " " button { "sign out" }
+                }
+            }
         },
-    ))
+    )
+    .into_response())
 }
 
 async fn account_action(
     State(agents): State<Agents>,
-    Extension(ctx): Extension<Ctx>,
+    Extension(visit): Extension<Visit>,
     Path((agent, action)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Redirect, Failure> {
+    let user = visit.user.ok_or_else(Failure::forbidden)?;
     match action.as_str() {
-        "login" => agents.begin_login(&ctx, &headers, &agent).await?,
-        "logout" => agents.logout(&ctx, &headers, &agent).await?,
+        "login" => agents.begin_login(&user, &headers, &agent).await?,
+        "logout" => agents.logout(&user, &headers, &agent).await?,
         _ => return Err(Failure::not_found()),
     }
-    Ok(Redirect::to(&ctx.href(&format!("/{BASE}/accounts"))))
+    Ok(Redirect::to(ACCOUNTS))
 }
 
 #[derive(Deserialize)]
@@ -287,23 +302,25 @@ struct Code {
 
 async fn account_code(
     State(agents): State<Agents>,
-    Extension(ctx): Extension<Ctx>,
+    Extension(visit): Extension<Visit>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Form(form): Form<Code>,
 ) -> Result<Redirect, Failure> {
-    agents.login_code(&ctx, &headers, &id, &form.code).await?;
-    Ok(Redirect::to(&ctx.href(&format!("/{BASE}/accounts"))))
+    let user = visit.user.ok_or_else(Failure::forbidden)?;
+    agents.login_code(&user, &headers, &id, &form.code).await?;
+    Ok(Redirect::to(ACCOUNTS))
 }
 
 async fn account_cancel(
     State(agents): State<Agents>,
-    Extension(ctx): Extension<Ctx>,
+    Extension(visit): Extension<Visit>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Redirect, Failure> {
-    agents.login_cancel(&ctx, &headers, &id)?;
-    Ok(Redirect::to(&ctx.href(&format!("/{BASE}/accounts"))))
+    let user = visit.user.ok_or_else(Failure::forbidden)?;
+    agents.login_cancel(&user, &headers, &id)?;
+    Ok(Redirect::to(ACCOUNTS))
 }
 
 pub const SEARCH_HELP: &str = "agent: status:|is:queued|running|done|failed|cancelled by:requester source: model:";
