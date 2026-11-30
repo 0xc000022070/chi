@@ -178,6 +178,16 @@ pub fn create_session(
     Ok(())
 }
 
+/// A session's expiry is fixed at sign-in and never extended, so it gives back the sign-in time.
+pub fn session_created(conn: &Connection, token_hash: &str) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT expires_at - CASE WHEN provider_id IS NULL THEN ?2 ELSE ?3 END FROM sessions WHERE token_hash = ?1",
+        (token_hash, crate::web::SESSION_TTL, crate::web::EXTERNAL_SESSION_TTL),
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub fn orgs_of(conn: &Connection, user: &SessionUser) -> Result<Vec<(Org, Role)>> {
     let mut mine = Vec::new();
     for org in orgs(conn)? {

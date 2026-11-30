@@ -35,6 +35,7 @@ const RESERVED: [&str; 11] = [
 const COOKIE: &str = "chi_session";
 pub(crate) const SESSION_TTL: i64 = 30 * 86_400;
 pub(crate) const EXTERNAL_SESSION_TTL: i64 = 86_400;
+const FRESH_SIGN_IN: i64 = 600;
 const INVITE_TTL: i64 = 7 * 86_400;
 pub(crate) const MIN_PASSWORD: usize = 10;
 
@@ -101,6 +102,17 @@ impl Shell {
             known.is_some_and(|(id, hash)| id == user_id && password_matches(&password, &hash))
         })
         .await?)
+    }
+
+    pub async fn fresh_sign_in(&self, headers: &HeaderMap) -> Result<bool, Failure> {
+        let Some(hash) = session_hash(headers) else {
+            return Ok(false);
+        };
+        let created = self
+            .db
+            .call(move |conn| store::session_created(conn, &hash))
+            .await?;
+        Ok(created.is_some_and(|at| now() - at < FRESH_SIGN_IN))
     }
 
     pub fn router(&self, rooms: Router, api: Router) -> Router {
@@ -502,6 +514,7 @@ async fn login(
 async fn logout(
     State(shell): State<Shell>,
     Extension(visit): Extension<Visit>,
+    Query(target): Query<Target>,
 ) -> Result<Response, Failure> {
     if let Some(hash) = visit.token_hash {
         shell
@@ -510,7 +523,8 @@ async fn logout(
             .await?;
     }
     let cookie = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response())
+    let to = format!("/login?next={}", url_encode(&target.next));
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(&to)).into_response())
 }
 
 async fn invite_page(

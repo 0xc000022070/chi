@@ -216,6 +216,7 @@ async fn account_page(
         agents.account_status("codex")
     );
     let login = agents.accounts.view(&ctx, &headers);
+    let fresh = agents.shell.fresh_sign_in(&headers).await?;
     Ok(org_page(
         &ctx,
         "agent accounts",
@@ -249,9 +250,15 @@ async fn account_page(
                         @if *logged_in { "logged in" @if !label.is_empty() { " · " (label) } } @else { "not logged in" }
                     }
                     @let action = if *logged_in { "logout" } else { "login" };
-                    form method="post" action={ (BASE) "/accounts/" (name) "/" (action) } {
-                        label { "your password " input type="password" name="password" autocomplete="current-password" required; }
-                        button { (if *logged_in { "log out" } else { "log in" }) }
+                    @if fresh {
+                        form method="post" action={ (BASE) "/accounts/" (name) "/" (action) } {
+                            button { (if *logged_in { "log out" } else { "log in" }) }
+                        }
+                    }
+                }
+                @if !fresh {
+                    form method="post" action={ "/logout?next=" (shell::url_encode(&ctx.href(&format!("/{BASE}/accounts")))) } {
+                        (crate::accounts::STALE) " " button { "sign out" }
                     }
                 }
             }
@@ -259,25 +266,15 @@ async fn account_page(
     ))
 }
 
-#[derive(Deserialize)]
-struct Reauth {
-    password: String,
-}
-
 async fn account_action(
     State(agents): State<Agents>,
     Extension(ctx): Extension<Ctx>,
     Path((agent, action)): Path<(String, String)>,
     headers: HeaderMap,
-    Form(form): Form<Reauth>,
 ) -> Result<Redirect, Failure> {
     match action.as_str() {
-        "login" => {
-            agents
-                .begin_login(&ctx, &headers, &agent, form.password)
-                .await?
-        }
-        "logout" => agents.logout(&ctx, &headers, &agent, form.password).await?,
+        "login" => agents.begin_login(&ctx, &headers, &agent).await?,
+        "logout" => agents.logout(&ctx, &headers, &agent).await?,
         _ => return Err(Failure::not_found()),
     }
     Ok(Redirect::to(&ctx.href(&format!("/{BASE}/accounts"))))

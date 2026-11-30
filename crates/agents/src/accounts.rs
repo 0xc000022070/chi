@@ -17,6 +17,7 @@ use crate::{Agents, run};
 
 pub(crate) const LOGIN_TTL: Duration = Duration::from_secs(300);
 const MAX_PROMPT: usize = 64 * 1024;
+pub(crate) const STALE: &str = "sign in again to change agent accounts";
 
 #[derive(Clone)]
 pub(crate) struct Accounts {
@@ -242,7 +243,6 @@ impl Agents {
         headers: &HeaderMap,
         kind: &str,
         agent: &str,
-        password: String,
     ) -> Result<String, Failure> {
         let gate = async {
             let session = check(ctx, headers)?;
@@ -252,8 +252,8 @@ impl Agents {
                     "too many account attempts, wait a few minutes",
                 ));
             }
-            if !self.shell.password_ok(ctx, password).await? {
-                return Err(Failure::new(StatusCode::FORBIDDEN, "wrong password"));
+            if !self.shell.fresh_sign_in(headers).await? {
+                return Err(Failure::new(StatusCode::FORBIDDEN, STALE));
             }
             if self.accounts.busy() {
                 return Err(Failure::new(
@@ -265,6 +265,11 @@ impl Agents {
         }
         .await;
         if let Err(Failure(_, reason)) = &gate {
+            let reason = if reason == STALE {
+                "stale sign-in"
+            } else {
+                reason
+            };
             self.account_event(ctx, kind, agent, &format!("refused: {reason}"));
         }
         gate
@@ -328,13 +333,10 @@ impl Agents {
         ctx: &Ctx,
         headers: &HeaderMap,
         agent: &str,
-        password: String,
     ) -> Result<(), Failure> {
         let args = command(agent, "login")
             .ok_or_else(|| Failure::bad_request("agent is claude or codex"))?;
-        let session = self
-            .reauth(ctx, headers, "account.login", agent, password)
-            .await?;
+        let session = self.reauth(ctx, headers, "account.login", agent).await?;
         let id = shell::secret();
         let (input, typed) = mpsc::channel(1);
         let (cancel, cancelled) = oneshot::channel();
@@ -509,12 +511,10 @@ impl Agents {
         ctx: &Ctx,
         headers: &HeaderMap,
         agent: &str,
-        password: String,
     ) -> Result<(), Failure> {
         let args = command(agent, "logout")
             .ok_or_else(|| Failure::bad_request("agent is claude or codex"))?;
-        self.reauth(ctx, headers, "account.logout", agent, password)
-            .await?;
+        self.reauth(ctx, headers, "account.logout", agent).await?;
         let outcome = match run::account(
             self.bwrap.as_deref().map(PathBuf::as_path),
             &self.cli(agent),
@@ -543,8 +543,6 @@ impl Agents {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-
-    const PASSWORD: &str = "correct horse battery";
 
     struct Bench {
         agents: Agents,
@@ -576,7 +574,6 @@ mod tests {
         );
         let shell = shell::Shell::open(&dir, "http://chi.test", vec![hook]).unwrap();
         let user_id = shell.ensure_user("owner@chi.test").await.unwrap();
-        shell::set_password(&dir, "owner@chi.test", PASSWORD).unwrap();
         let mut agents = Agents::open(&dir, shell).unwrap();
         agents.clis = Arc::new([("claude", fake.clone()), ("codex", fake)].into());
         agents.bwrap = None;
@@ -615,6 +612,21 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("condition never held");
+    }
+
+    fn sign_in(bench: &Bench, headers: &HeaderMap, provider: Option<i64>, ago: i64) {
+        let ttl = if provider.is_some() {
+            86_400
+        } else {
+            30 * 86_400
+        };
+        rusqlite::Connection::open(bench.dir.join("chi.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions (token_hash, user_id, provider_id, expires_at) VALUES (?1, ?2, ?3, ?4)",
+                (shell::session_hash(headers).unwrap(), bench.owner.user_id, provider, shell::now() - ago + ttl),
+            )
+            .unwrap();
     }
 
     fn events(bench: &Bench) -> String {
@@ -692,30 +704,41 @@ esac"#;
     }
 
     #[tokio::test]
-    async fn a_login_needs_the_password_and_is_rate_limited() {
+    async fn a_change_needs_a_fresh_sign_in_and_is_rate_limited() {
         let bench = bench(CLAUDE, LOGIN_TTL).await;
-        let own = headers("chi_session=mine", &[]);
-        for _ in 0..5 {
-            let Err(Failure(status, _)) = bench
-                .agents
-                .begin_login(&bench.owner, &own, "claude", "wrong".to_owned())
-                .await
+        let (stale, sso, unknown, fresh) = (
+            headers("chi_session=stale", &[]),
+            headers("chi_session=sso", &[]),
+            headers("chi_session=unknown", &[]),
+            headers("chi_session=fresh", &[]),
+        );
+        sign_in(&bench, &stale, None, 11 * 60);
+        sign_in(&bench, &sso, Some(1), 11 * 60);
+        sign_in(&bench, &fresh, None, 0);
+        for own in [&stale, &sso, &unknown, &stale] {
+            let Err(Failure(status, reason)) =
+                bench.agents.begin_login(&bench.owner, own, "claude").await
             else {
-                panic!("a wrong password started a login");
+                panic!("a stale sign-in started a login");
             };
-            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!((status, reason.as_str()), (StatusCode::FORBIDDEN, STALE));
         }
+        let Err(Failure(status, _)) = bench.agents.logout(&bench.owner, &stale, "claude").await
+        else {
+            panic!("a stale sign-in logged out");
+        };
+        assert_eq!(status, StatusCode::FORBIDDEN);
         let Err(Failure(status, _)) = bench
             .agents
-            .begin_login(&bench.owner, &own, "claude", PASSWORD.to_owned())
+            .begin_login(&bench.owner, &fresh, "claude")
             .await
         else {
             panic!("the sixth attempt was not limited");
         };
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        until(|| events(&bench).matches("refused: wrong password").count() == 5).await;
+        until(|| events(&bench).matches("refused: stale sign-in").count() == 5).await;
         assert!(events(&bench).contains("refused: too many account attempts"));
-        assert!(bench.agents.accounts.view(&bench.owner, &own).is_none());
+        assert!(bench.agents.accounts.view(&bench.owner, &fresh).is_none());
         std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 
@@ -726,13 +749,14 @@ esac"#;
             headers("chi_session=mine", &[]),
             headers("chi_session=other", &[]),
         );
+        sign_in(&bench, &own, None, 0);
         assert_eq!(
             bench.agents.account_status("claude").await,
             (true, "me@example.test · max".to_owned())
         );
         bench
             .agents
-            .begin_login(&bench.owner, &own, "claude", PASSWORD.to_owned())
+            .begin_login(&bench.owner, &own, "claude")
             .await
             .unwrap();
         let view = || {
@@ -751,10 +775,7 @@ esac"#;
             Some(Err(()))
         ));
 
-        let Err(Failure(status, _)) = bench
-            .agents
-            .begin_login(&bench.owner, &own, "codex", PASSWORD.to_owned())
-            .await
+        let Err(Failure(status, _)) = bench.agents.begin_login(&bench.owner, &own, "codex").await
         else {
             panic!("a second login started");
         };
@@ -806,7 +827,7 @@ esac"#;
 
         bench
             .agents
-            .logout(&bench.owner, &own, "claude", PASSWORD.to_owned())
+            .logout(&bench.owner, &own, "claude")
             .await
             .unwrap();
         until(|| events(&bench).contains("account.logout")).await;
@@ -817,9 +838,10 @@ esac"#;
     async fn a_login_is_killed_when_it_times_out() {
         let bench = bench("sleep 60", Duration::from_secs(1)).await;
         let own = headers("chi_session=mine", &[]);
+        sign_in(&bench, &own, Some(1), 9 * 60);
         bench
             .agents
-            .begin_login(&bench.owner, &own, "claude", PASSWORD.to_owned())
+            .begin_login(&bench.owner, &own, "claude")
             .await
             .unwrap();
         let view = || {
