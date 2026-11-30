@@ -1,7 +1,7 @@
 use axum::response::Html;
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
-use crate::Ctx;
+use crate::{Ctx, Role};
 
 const CSS: &str = "
 :root{color-scheme:dark;--bg:#18191b;--surface:#222427;--ink:#eff0f1;--muted:#a3a7ad;--line:#3a3d42;--accent:#ff4a1f;--link:#ff7a57;--bad:#ff8f8f;--bad-bg:#4a2323;--warn:#f0c674;--warn-bg:#43371b;--good:#8fd6a4;--good-bg:#1f3a29}
@@ -137,7 +137,8 @@ h2+.dim{margin-top:-4px}
 #drawer{position:fixed;top:0;bottom:0;left:0;z-index:3;width:min(300px,85vw);padding:12px 12px 48px;overflow-y:auto;background:var(--bg);border-right:1px solid var(--line);transform:translateX(-100%);visibility:hidden;transition:transform .2s,visibility .2s}
 .menu #drawer{transform:none;visibility:visible}.menu #scrim{opacity:1;pointer-events:auto}
 #drawer h3{margin:20px 12px 4px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-#drawer a{display:flex;align-items:center;height:44px;padding:0 12px;border-radius:6px;color:var(--ink);text-decoration:none}
+#drawer a,#drawer [aria-disabled]{display:flex;align-items:center;height:44px;padding:0 12px;border-radius:6px;color:var(--ink);text-decoration:none}
+#drawer [aria-disabled]{color:var(--muted);cursor:not-allowed}
 #drawer a:hover,#drawer a[aria-current]{background:var(--surface)}
 #drawer form{display:block;margin:12px 12px 0}#drawer form button{width:100%}
 #get-app{display:none;gap:12px;align-items:center;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line);background:var(--surface);font-size:14px}
@@ -332,7 +333,13 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
             aside #drawer aria-label="menu" {
                 @for (section, links) in DRAWER {
                     h3 { (section) }
-                    @for (href, glyph_text, name) in links { a href=(href) { (glyph(glyph_text)) (name) } }
+                    @for (href, glyph_text, name) in links {
+                        @if *href == "setup" && ctx.role < Role::Owner {
+                            span aria-disabled="true" title="owners only" { (glyph(glyph_text)) (name) " (owners only)" }
+                        } @else {
+                            a href=(href) { (glyph(glyph_text)) (name) }
+                        }
+                    }
                 }
                 form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button { "pin this page" } }
                 (logout())

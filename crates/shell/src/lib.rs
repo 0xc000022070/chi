@@ -233,7 +233,14 @@ impl Ctx {
         if self.role >= role {
             Ok(())
         } else {
-            Err(Failure::forbidden())
+            Err(Failure::new(
+                StatusCode::FORBIDDEN,
+                &format!(
+                    "this needs the {} role; you are {}",
+                    role.as_str(),
+                    self.role.as_str()
+                ),
+            ))
         }
     }
 
