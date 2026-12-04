@@ -47,6 +47,7 @@ pub fn routes() -> Router<Tracker> {
         )
         .route("/issues/{key}/subscribe", post(toggle))
         .route("/issues/{key}/archive", post(toggle))
+        .route("/issues/{key}/repeat", post(repeat))
         .route("/files/{id}", get(file))
 }
 
@@ -339,6 +340,7 @@ struct Detail {
     children: Vec<Issue>,
     subscribed: bool,
     archived: bool,
+    repeat: (String, String),
     milestones: Vec<Milestone>,
     projects: Vec<Project>,
     plans: Vec<crate::plans::Plan>,
@@ -366,6 +368,7 @@ fn personal(conn: &rusqlite::Connection, id: i64, user: i64, detail: Detail) -> 
     Ok(Detail {
         reactions: store::reactions(conn, id, user)?,
         archived: conn.query_row("SELECT archived_at IS NOT NULL FROM issues WHERE id = ?1", [id], |row| row.get(0))?,
+        repeat: conn.query_row("SELECT repeat, repeat_next FROM issues WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?,
         subscribed: conn.query_row("SELECT EXISTS (SELECT 1 FROM subscriptions WHERE issue_id = ?1 AND user_id = ?2)", (id, user), |row| row.get(0))?,
         ..detail
     })
@@ -431,6 +434,14 @@ fn toggles(base: &str, detail: &Detail, can: bool) -> Markup {
             @if detail.subscribed { button name="on" value="0" data-key="S" { "unsubscribe" } } @else { button name="on" value="1" data-key="S" { "subscribe" } }
         }
         @if can {
+            form.auto method="post" action={ (base) "/repeat" } {
+                label { "repeat " select name="repeat" {
+                    option value="" { "never" }
+                    @for (name, _) in crate::recur::REPEATS { option value=(name) selected[name == detail.repeat.0] { (name) } }
+                } }
+                @if !detail.repeat.1.is_empty() { span.dim { " next " (detail.repeat.1) } }
+                noscript { button { "set" } }
+            }
             form method="post" action={ (base) "/archive" } {
                 @if detail.archived { button name="on" value="0" { "restore" } } @else { button name="on" value="1" { "archive" } }
             }
@@ -874,6 +885,23 @@ async fn toggle(
     } else {
         tracker.set_subscribed(&ctx, &issue, on).await?;
     }
+    Ok(Redirect::to(&ctx.href(&format!("/issues/{key}"))))
+}
+
+#[derive(Deserialize)]
+struct Repeat {
+    #[serde(default)]
+    repeat: String,
+}
+
+async fn repeat(
+    State(tracker): State<Tracker>,
+    Extension(ctx): Extension<Ctx>,
+    Path(key): Path<String>,
+    Form(form): Form<Repeat>,
+) -> Result<Redirect, Failure> {
+    let issue = tracker.issue(&ctx, &key).await?;
+    tracker.set_repeat(&ctx, &issue, form.repeat).await?;
     Ok(Redirect::to(&ctx.href(&format!("/issues/{key}"))))
 }
 

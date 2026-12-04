@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS issues (
   cycle_id INTEGER REFERENCES cycles(id) ON DELETE SET NULL,
   plan_milestone_id INTEGER REFERENCES plan_milestones(id) ON DELETE SET NULL,
   archived_at INTEGER,
+  repeat TEXT NOT NULL DEFAULT '',
+  repeat_next TEXT NOT NULL DEFAULT '',
   UNIQUE (project_id, number)
 );
 CREATE INDEX IF NOT EXISTS issues_by_org ON issues (org_id, updated_at);

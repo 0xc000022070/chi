@@ -9,6 +9,7 @@ mod mcp;
 mod pages;
 mod plans;
 mod query;
+mod recur;
 mod store;
 mod ui;
 mod work;
@@ -295,6 +296,8 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("projects", "sla", "INTEGER NOT NULL DEFAULT 0"),
         ("issues", "plan_milestone_id", "INTEGER REFERENCES plan_milestones(id) ON DELETE SET NULL"),
         ("issues", "archived_at", "INTEGER"),
+        ("issues", "repeat", "TEXT NOT NULL DEFAULT ''"),
+        ("issues", "repeat_next", "TEXT NOT NULL DEFAULT ''"),
     ] {
         shell::add_column(conn, table, column, decl)?;
     }
@@ -338,6 +341,7 @@ impl Tracker {
         if let Some(filings) = tracker.runs.filings() {
             tokio::spawn(tracker.clone().file(filings));
         }
+        tokio::spawn(tracker.clone().repeat());
         let starter = tracker.shell.clone();
         tokio::spawn(async move {
             for (name, _) in agents::AGENTS {
@@ -347,6 +351,27 @@ impl Tracker {
             }
         });
         Ok(tracker)
+    }
+
+    async fn repeat(self) {
+        loop {
+            match self.db.call(recur::run).await {
+                Ok(orgs) => orgs.into_iter().for_each(|org| self.shell.publish(org, "issues")),
+                Err(Failure(_, message)) => eprintln!("tracker: repeating issues failed: {message}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        }
+    }
+
+    pub async fn set_repeat(&self, ctx: &Ctx, issue: &Issue, repeat: String) -> Result<(), Failure> {
+        ctx.require(Role::Maintainer)?;
+        if !repeat.is_empty() && recur::step(&repeat).is_none() {
+            return Err(Failure::bad_request("repeat is daily, weekly, biweekly, monthly or empty"));
+        }
+        let issue_id = issue.id;
+        self.db.call(move |conn| recur::set(conn, issue_id, &repeat)).await?;
+        self.shell.publish(ctx.org_id, "issues");
+        Ok(())
     }
 
     async fn file(self, mut filings: tokio::sync::mpsc::Receiver<runs::Filing>) {

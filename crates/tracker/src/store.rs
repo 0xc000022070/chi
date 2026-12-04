@@ -271,7 +271,7 @@ pub fn atomic<T>(
     }
 }
 
-fn next_number(conn: &Connection, project_id: i64) -> Result<i64> {
+pub(crate) fn next_number(conn: &Connection, project_id: i64) -> Result<i64> {
     conn.query_row(
         "UPDATE projects SET next_number = next_number + 1 WHERE id = ?1 RETURNING next_number - 1",
         [project_id],
