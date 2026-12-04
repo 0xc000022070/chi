@@ -277,12 +277,12 @@ async fn fetch(
     params: Vec<Value>,
     order: &'static str,
 ) -> Result<(Vec<Issue>, Vec<Plan>), Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, visible) = (ctx.org_id, store::visible(crate::viewer(ctx)));
     tracker
         .db
         .call(move |conn| {
             cycles::ensure_org(conn, org_id)?;
-            Ok((store::issues(conn, org_id, &format!("({condition}) AND i.archived_at IS NULL"), params, order, 500)?, plans::plans(conn, org_id)?))
+            Ok((store::issues(conn, org_id, &format!("({condition}) AND i.archived_at IS NULL AND {visible}"), params, order, 500)?, plans::plans(conn, org_id)?))
         })
         .await
 }
@@ -298,7 +298,7 @@ fn tabs(base: &str, current: &str, tabs: &[(&str, &str)]) -> Markup {
 }
 
 async fn nav(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Json<serde_json::Value>, Failure> {
-    let (org_id, user) = (ctx.org_id, ctx.user_id);
+    let (org_id, user, hidden) = (ctx.org_id, ctx.user_id, store::hidden(crate::viewer(&ctx)));
     let (unread, teams) = tracker
         .db
         .call(move |conn| {
@@ -309,10 +309,10 @@ async fn nav(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> 
                 |row| row.get(0),
             )?;
             let teams = conn
-                .prepare(
+                .prepare(&format!(
                     "SELECT p.prefix, p.name, p.cycle_weeks > 0, (SELECT count(*) FROM issues x WHERE x.project_id = p.id AND x.status = 'triage')
-                     FROM projects p WHERE p.org_id = ?1 AND p.status NOT IN ('completed', 'cancelled') ORDER BY p.name",
-                )?
+                     FROM projects p WHERE p.org_id = ?1 AND p.status NOT IN ('completed', 'cancelled') AND p.id NOT IN {hidden} ORDER BY p.name",
+                ))?
                 .query_map([org_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, i64>(3)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((unread, teams))
@@ -388,10 +388,10 @@ struct Bulk {
 }
 
 async fn archive(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Html<String>, Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, visible) = (ctx.org_id, store::visible(crate::viewer(&ctx)));
     let (issues, plans) = tracker
         .db
-        .call(move |conn| Ok((store::issues(conn, org_id, "i.archived_at IS NOT NULL", Vec::new(), "i.archived_at DESC", 500)?, plans::plans(conn, org_id)?)))
+        .call(move |conn| Ok((store::issues(conn, org_id, &format!("i.archived_at IS NOT NULL AND {visible}"), Vec::new(), "i.archived_at DESC", 500)?, plans::plans(conn, org_id)?)))
         .await?;
     let who = tracker.people(ctx.org_id).await?;
     let lists = Lists { who: &who, plans: &plans, can: false, back: "archive".to_owned() };
@@ -424,11 +424,11 @@ async fn bulk(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Fo
 }
 
 async fn team_of(tracker: &Tracker, ctx: &Ctx, key: &str) -> Result<Project, Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let key = key.to_owned();
     tracker
         .db
-        .call(move |conn| store::projects(conn, org_id))
+        .call(move |conn| store::projects(conn, org_id, viewer))
         .await?
         .into_iter()
         .find(|team| team.prefix.eq_ignore_ascii_case(&key))
@@ -803,8 +803,8 @@ async fn new_plan(
     Query(filter): Query<PlanFilter>,
 ) -> Result<Html<String>, Failure> {
     ctx.require(Role::Maintainer)?;
-    let org_id = ctx.org_id;
-    let teams = tracker.db.call(move |conn| store::projects(conn, org_id)).await?;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
+    let teams = tracker.db.call(move |conn| store::projects(conn, org_id, viewer)).await?;
     let who = tracker.people(ctx.org_id).await?;
     Ok(org_page(
         &ctx,
@@ -847,11 +847,11 @@ async fn plan(
     Path(id): Path<i64>,
     Query(display): Query<Display>,
 ) -> Result<Html<String>, Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let (plan, updates, teams, milestones, dependencies) = tracker
         .db
         .call(move |conn| {
-            Ok((plans::plan(conn, org_id, id)?, plans::updates(conn, id)?, store::projects(conn, org_id)?, plans::milestones(conn, id)?, plans::dependencies(conn, id)?))
+            Ok((plans::plan(conn, org_id, id)?, plans::updates(conn, id)?, store::projects(conn, org_id, viewer)?, plans::milestones(conn, id)?, plans::dependencies(conn, id)?))
         })
         .await?;
     let plan = plan.ok_or_else(Failure::not_found)?;
@@ -1035,7 +1035,8 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
     ctx.require(Role::Maintainer)?;
     let team = team_of(&tracker, &ctx, &key).await?;
     let team_id = team.id;
-    let (states, (estimates, sla), (cycles, close, archive)) = tracker
+    let who = tracker.people(ctx.org_id).await?;
+    let (states, (estimates, sla), (cycles, close, archive), (private, members)) = tracker
         .db
         .call(move |conn| {
             Ok((
@@ -1044,6 +1045,7 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                 conn.query_row("SELECT cycle_weeks > 0, auto_close_months, auto_archive_months FROM projects WHERE id = ?1", [team_id], |row| {
                     Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
                 })?,
+                store::access(conn, team_id)?,
             ))
         })
         .await?;
@@ -1075,6 +1077,13 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                 h3 { "Automations" }
                 label { "Auto-close triage, backlog and todo issues not updated for " (months("auto_close", close)) }
                 label { "Auto-archive done and cancelled issues closed for " (months("auto_archive", archive)) }
+                h3 { "Privacy" }
+                label { input type="checkbox" name="private" value="1" checked[private]; " Private team: only members and workspace owners see its issues" }
+                div.props {
+                    @for person in &who.0 {
+                        label { input type="checkbox" name="member" value=(person.id) checked[members.contains(&person.id)]; " @" (person.handle()) }
+                    }
+                }
                 p { button.primary { "Save" } }
             }
         },
@@ -1093,6 +1102,11 @@ async fn save_team_settings(
     let (estimates, sla) = (field("estimates"), field("sla") == "1");
     let months = |name: &str| field(name).parse::<i64>().unwrap_or(0).clamp(0, 12);
     let (close, archive) = (months("auto_close"), months("auto_archive"));
+    let private = field("private") == "1";
+    let mut members: Vec<i64> = form.iter().filter(|(key, _)| key == "member").filter_map(|(_, value)| value.parse().ok()).collect();
+    if private {
+        members.push(ctx.user_id);
+    }
     let names: Vec<(String, String)> = form
         .iter()
         .filter_map(|(key, value)| Some((key.strip_prefix("state_")?.to_owned(), value.clone())))
@@ -1103,6 +1117,7 @@ async fn save_team_settings(
         .call(move |conn| {
             store::atomic(conn, |tx| {
                 tx.execute("UPDATE projects SET auto_close_months = ?2, auto_archive_months = ?3 WHERE id = ?1", (team_id, close, archive))?;
+                store::set_access(tx, team_id, private, &members)?;
                 store::save_team_settings(tx, team_id, &estimates, sla, &names)
             })
         })

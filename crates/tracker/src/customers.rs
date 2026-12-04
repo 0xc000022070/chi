@@ -205,7 +205,7 @@ async fn create(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, 
 }
 
 async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Path(id): Path<i64>) -> Result<Html<String>, Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, visible) = (ctx.org_id, crate::store::visible(crate::viewer(&ctx)));
     let (customer, tiers, requests, issues) = tracker
         .db
         .call(move |conn| {
@@ -214,7 +214,7 @@ async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Pa
             tiers.sort();
             tiers.dedup();
             let customer = all.into_iter().find(|c| c.id == id);
-            let issues = store::issues(conn, org_id, "i.id IN (SELECT issue_id FROM customer_requests WHERE customer_id = ?)", vec![id.into()], "i.id", 500)?;
+            let issues = store::issues(conn, org_id, &format!("i.id IN (SELECT issue_id FROM customer_requests WHERE customer_id = ?) AND {visible}"), vec![id.into()], "i.id", 500)?;
             Ok((customer, tiers, requests(conn, org_id, "r.customer_id", id)?, issues))
         })
         .await?;

@@ -231,6 +231,11 @@ CREATE TABLE IF NOT EXISTS notifications (
   read_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS notifications_by_user ON notifications (user_id, org_id, id);
+CREATE TABLE IF NOT EXISTS team_members (
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS muted (
   org_id INTEGER NOT NULL,
   user_id INTEGER NOT NULL,

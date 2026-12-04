@@ -291,6 +291,10 @@ fn migrate(path: &FsPath) -> rusqlite::Result<()> {
     migrate_conn(&rusqlite::Connection::open(path)?)
 }
 
+pub fn viewer(ctx: &Ctx) -> i64 {
+    if ctx.role >= Role::Owner { store::EVERYONE } else { ctx.user_id }
+}
+
 fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     for (table, column, decl) in [
         ("issues", "plan_id", "INTEGER REFERENCES plans(id) ON DELETE SET NULL"),
@@ -304,6 +308,7 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("issues", "repeat", "TEXT NOT NULL DEFAULT ''"),
         ("issues", "repeat_next", "TEXT NOT NULL DEFAULT ''"),
         ("notifications", "snoozed_until", "INTEGER NOT NULL DEFAULT 0"),
+        ("projects", "private", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_close_months", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_archive_months", "INTEGER NOT NULL DEFAULT 0"),
         ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),
@@ -431,9 +436,12 @@ impl Tracker {
     }
 
     pub async fn issue(&self, ctx: &Ctx, key: &str) -> Result<Issue, Failure> {
-        let (org_id, key) = (ctx.org_id, key.to_owned());
+        let (org_id, key, viewer) = (ctx.org_id, key.to_owned(), viewer(ctx));
         self.db
-            .call(move |conn| store::issue_by_key(conn, org_id, &key))
+            .call(move |conn| match store::issue_by_key(conn, org_id, &key)? {
+                Some(issue) if store::can_see(conn, issue.project_id, viewer)? => Ok(Some(issue)),
+                _ => Ok(None),
+            })
             .await?
             .ok_or_else(Failure::not_found)
     }
@@ -455,7 +463,7 @@ impl Tracker {
             .order
             .or_else(|| query::order(default_order))
             .unwrap_or("i.updated_at DESC");
-        let (org_id, cycles) = (ctx.org_id, text.contains("cycle:"));
+        let (org_id, cycles, viewer) = (ctx.org_id, text.contains("cycle:"), viewer(ctx));
         self.db
             .call(move |conn| {
                 if cycles {
@@ -464,7 +472,7 @@ impl Tracker {
                 store::issues(
                     conn,
                     org_id,
-                    &compiled.condition,
+                    &format!("({}) AND {}", compiled.condition, store::visible(viewer)),
                     compiled.params,
                     order,
                     limit,
@@ -776,7 +784,7 @@ impl Tracker {
         let project = match repo_id {
             Some(repo_id) => self
                 .db
-                .call(move |conn| store::projects(conn, org_id))
+                .call(move |conn| store::projects(conn, org_id, store::EVERYONE))
                 .await?
                 .into_iter()
                 .find(|p| p.repo_id == Some(repo_id))

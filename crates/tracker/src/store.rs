@@ -203,6 +203,35 @@ fn label_list(labels: String) -> Vec<String> {
     labels
 }
 
+pub const EVERYONE: i64 = 0;
+
+pub fn hidden(viewer: i64) -> String {
+    format!("(SELECT id FROM projects WHERE private = 1 AND {viewer} > 0 AND id NOT IN (SELECT project_id FROM team_members WHERE user_id = {viewer}))")
+}
+
+pub fn visible(viewer: i64) -> String {
+    format!("i.project_id NOT IN {}", hidden(viewer))
+}
+
+pub fn can_see(conn: &Connection, project_id: i64, viewer: i64) -> Result<bool> {
+    conn.query_row(&format!("SELECT ?1 NOT IN {}", hidden(viewer)), [project_id], |row| row.get(0))
+}
+
+pub fn access(conn: &Connection, project_id: i64) -> Result<(bool, Vec<i64>)> {
+    let private = conn.query_row("SELECT private FROM projects WHERE id = ?1", [project_id], |row| row.get(0))?;
+    let members = conn.prepare("SELECT user_id FROM team_members WHERE project_id = ?1")?.query_map([project_id], |row| row.get(0))?.collect::<Result<_>>()?;
+    Ok((private, members))
+}
+
+pub fn set_access(conn: &Connection, project_id: i64, private: bool, members: &[i64]) -> Result<()> {
+    conn.execute("UPDATE projects SET private = ?2 WHERE id = ?1", (project_id, private))?;
+    conn.execute("DELETE FROM team_members WHERE project_id = ?1", [project_id])?;
+    for user in members {
+        conn.execute("INSERT OR IGNORE INTO team_members (project_id, user_id) VALUES (?1, ?2)", (project_id, user))?;
+    }
+    Ok(())
+}
+
 pub fn issues(
     conn: &Connection,
     org_id: i64,
@@ -993,14 +1022,15 @@ pub struct Relation {
 
 pub const RELATIONS: [&str; 3] = ["blocks", "related", "duplicate"];
 
-pub fn relations(conn: &Connection, issue_id: i64) -> Result<Vec<Relation>> {
-    conn.prepare(
+pub fn relations(conn: &Connection, issue_id: i64, viewer: i64) -> Result<Vec<Relation>> {
+    let hidden = hidden(viewer);
+    conn.prepare(&format!(
         "SELECT r.id, r.kind, 1, p.prefix || '-' || o.number, o.title, o.status FROM relations r
-           JOIN issues o ON o.id = r.other_id JOIN projects p ON p.id = o.project_id WHERE r.issue_id = ?1
+           JOIN issues o ON o.id = r.other_id JOIN projects p ON p.id = o.project_id WHERE r.issue_id = ?1 AND p.id NOT IN {hidden}
          UNION ALL
          SELECT r.id, r.kind, 0, p.prefix || '-' || o.number, o.title, o.status FROM relations r
-           JOIN issues o ON o.id = r.issue_id JOIN projects p ON p.id = o.project_id WHERE r.other_id = ?1",
-    )?
+           JOIN issues o ON o.id = r.issue_id JOIN projects p ON p.id = o.project_id WHERE r.other_id = ?1 AND p.id NOT IN {hidden}",
+    ))?
     .query_map([issue_id], |row| {
         let (kind, outgoing): (String, bool) = (row.get(1)?, row.get(2)?);
         let label = match (kind.as_str(), outgoing) {
@@ -1089,11 +1119,12 @@ fn counts(column: &str, table: &str) -> String {
     COUNTS.replace("{0}", column).replace("{1}", table)
 }
 
-pub fn projects(conn: &Connection, org_id: i64) -> Result<Vec<Project>> {
+pub fn projects(conn: &Connection, org_id: i64, viewer: i64) -> Result<Vec<Project>> {
     conn.prepare(&format!(
         "SELECT p.id, p.prefix, p.name, p.description, p.lead, p.status, p.target_date, p.repo_id, {} FROM projects p
-         WHERE p.org_id = ?1 ORDER BY p.status IN ('completed', 'cancelled'), p.name",
-        counts("project_id", "p")
+         WHERE p.org_id = ?1 AND p.id NOT IN {} ORDER BY p.status IN ('completed', 'cancelled'), p.name",
+        counts("project_id", "p"),
+        hidden(viewer)
     ))?
     .query_map([org_id], |row| {
         Ok(Project {
@@ -1612,6 +1643,20 @@ mod tests {
         notify(&conn, 1, &[7], 1, None, "b", "assigned").unwrap();
         let sent: Vec<(i64, String)> = conn.prepare("SELECT user_id, text FROM notifications ORDER BY id").unwrap().query_map([], |r| r.try_into()).unwrap().map(Result::unwrap).collect();
         assert_eq!(sent, [(8, "a".to_owned()), (7, "b".to_owned())]);
+    }
+
+    #[test]
+    fn private_teams_hide_issues_from_non_members() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute_batch("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'ENG', 'Eng', 0), (1, 'OPS', 'Ops', 0); INSERT INTO issues (org_id, project_id, number, title, created_at, updated_at) VALUES (1, 1, 1, 'a', 0, 0), (1, 2, 1, 'b', 0, 0);").unwrap();
+        set_access(&conn, 1, true, &[7]).unwrap();
+        let seen = |viewer| issues(&conn, 1, &visible(viewer), Vec::new(), "i.id", 10).unwrap().len();
+        assert_eq!([seen(7), seen(8), seen(EVERYONE)], [2, 1, 2]);
+        assert_eq!(projects(&conn, 1, 8).unwrap().len(), 1);
+        assert!(!can_see(&conn, 1, 8).unwrap() && can_see(&conn, 1, 7).unwrap());
+        assert_eq!(access(&conn, 1).unwrap(), (true, vec![7]));
     }
 
     #[test]

@@ -215,12 +215,12 @@ async fn new_issue(
     Query(prefill): Query<Prefill>,
 ) -> Result<Html<String>, Failure> {
     ctx.require(Role::Maintainer)?;
-    let org_id = ctx.org_id;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let (projects, templates, plans) = tracker
         .db
         .call(move |conn| {
             Ok((
-                store::projects(conn, org_id)?,
+                store::projects(conn, org_id, viewer)?,
                 store::templates(conn, org_id)?,
                 crate::plans::plans(conn, org_id)?,
             ))
@@ -352,10 +352,10 @@ struct Detail {
     customers: Vec<crate::customers::Customer>,
 }
 
-fn choices(conn: &rusqlite::Connection, org_id: i64, project_id: i64, plan_id: Option<i64>) -> rusqlite::Result<Detail> {
+fn choices(conn: &rusqlite::Connection, org_id: i64, viewer: i64, project_id: i64, plan_id: Option<i64>) -> rusqlite::Result<Detail> {
     Ok(Detail {
         milestones: store::milestones(conn, project_id)?,
-        projects: store::projects(conn, org_id)?,
+        projects: store::projects(conn, org_id, viewer)?,
         plans: crate::plans::plans(conn, org_id)?,
         cycles: crate::cycles::cycles(conn, project_id)?,
         states: store::team_states(conn, project_id)?,
@@ -601,18 +601,19 @@ async fn issue(
     }
     let who = tracker.people(ctx.org_id).await?;
     let (org_id, id, project_id, user, plan_id) = (ctx.org_id, issue.id, issue.project_id, ctx.user_id, issue.plan_id);
+    let viewer = crate::viewer(&ctx);
     let detail = tracker
         .db
         .call(move |conn| {
             Ok(Detail {
                 comments: store::comments(conn, id)?,
                 history: store::history(conn, id)?,
-                relations: store::relations(conn, id)?,
+                relations: store::relations(conn, id, viewer)?,
                 attachments: store::attachments(conn, id)?,
                 links: store::links(conn, id)?,
-                children: store::issues(conn, org_id, "i.parent_id = ? AND i.archived_at IS NULL", vec![id.into()], "i.sort, i.id", 200)?,
+                children: store::issues(conn, org_id, &format!("i.parent_id = ? AND i.archived_at IS NULL AND {}", store::visible(viewer)), vec![id.into()], "i.sort, i.id", 200)?,
                 requests: crate::customers::requests(conn, org_id, "r.issue_id", id)?,
-                ..personal(conn, id, user, choices(conn, org_id, project_id, plan_id)?)?
+                ..personal(conn, id, user, choices(conn, org_id, viewer, project_id, plan_id)?)?
             })
         })
         .await?;

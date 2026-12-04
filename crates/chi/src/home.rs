@@ -118,11 +118,11 @@ impl Apps {
         Ok(outcome)
     }
 
-    async fn activity(&self, org_id: i64, only: &str, before: i64, limit: i64) -> Result<Vec<Item>, Failure> {
+    async fn activity(&self, org_id: i64, viewer: i64, only: &str, before: i64, limit: i64) -> Result<Vec<Item>, Failure> {
         let mut items = Vec::new();
         let wants = |feed: &str| only.is_empty() || only == feed;
         if wants("work") {
-            items.extend(self.tracker.activity(org_id, before, limit).await?);
+            items.extend(self.tracker.activity(org_id, viewer, before, limit).await?);
         }
         if wants("errors") {
             items.extend(self.bugs.activity(org_id, before, limit).await?);
@@ -273,7 +273,7 @@ async fn activity(
         return Err(Failure::not_found());
     }
     let before = query.before.unwrap_or(i64::MAX);
-    let items = apps.activity(ctx.org_id, &query.only, before, LIMIT).await?;
+    let items = apps.activity(ctx.org_id, tracker::viewer(&ctx), &query.only, before, LIMIT).await?;
     Ok(org_page(
         &ctx,
         "activity",
@@ -324,7 +324,7 @@ async fn home(
         };
         pins.push((pin, found));
     }
-    let recent = apps.activity(ctx.org_id, "", i64::MAX, 10).await?;
+    let recent = apps.activity(ctx.org_id, tracker::viewer(&ctx), "", i64::MAX, 10).await?;
     Ok(org_page(
         &ctx,
         "home",

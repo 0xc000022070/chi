@@ -61,10 +61,10 @@ async fn projects(
     State(tracker): State<Tracker>,
     Extension(ctx): Extension<Ctx>,
 ) -> Result<Html<String>, Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let projects = tracker
         .db
-        .call(move |conn| store::projects(conn, org_id))
+        .call(move |conn| store::projects(conn, org_id, viewer))
         .await?;
     let who = tracker.people(org_id).await?;
     let repos = tracker.shell.repos(org_id).await?;
@@ -196,12 +196,12 @@ async fn project(
     Extension(ctx): Extension<Ctx>,
     Path(key): Path<String>,
 ) -> Result<Html<String>, Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let lookup = key.clone();
     let (project, milestones, docs) = tracker
         .db
         .call(move |conn| {
-            let Some(project) = store::projects(conn, org_id)?.into_iter().find(|p| {
+            let Some(project) = store::projects(conn, org_id, viewer)?.into_iter().find(|p| {
                 p.prefix.eq_ignore_ascii_case(&lookup) || p.name.eq_ignore_ascii_case(&lookup)
             }) else {
                 return Ok((None, Vec::new(), Vec::new()));
@@ -391,10 +391,10 @@ async fn new_doc(
     Query(query): Query<DocQuery>,
 ) -> Result<Html<String>, Failure> {
     ctx.require(Role::Maintainer)?;
-    let org_id = ctx.org_id;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let projects = tracker
         .db
-        .call(move |conn| store::projects(conn, org_id))
+        .call(move |conn| store::projects(conn, org_id, viewer))
         .await?;
     Ok(org_page(
         &ctx,
@@ -459,13 +459,13 @@ async fn doc(
     Extension(ctx): Extension<Ctx>,
     Path(id): Path<i64>,
 ) -> Result<Html<String>, Failure> {
-    let org_id = ctx.org_id;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let (doc, projects) = tracker
         .db
         .call(move |conn| {
             Ok((
                 store::document(conn, org_id, id)?,
-                store::projects(conn, org_id)?,
+                store::projects(conn, org_id, viewer)?,
             ))
         })
         .await?;
@@ -917,12 +917,12 @@ impl Tracker {
                 .unwrap_or_default(),
         };
         found.extend(issues.iter().map(|i| json!({ "title": format!("{} {}", i.identifier(), i.title), "url": format!("issues/{}", i.identifier()), "hint": crate::ui::status_name(&i.status) })));
-        let org_id = ctx.org_id;
+        let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
         let words = text.clone();
         let (projects, docs) = self
             .db
             .call(move |conn| {
-                let projects = store::projects(conn, org_id)?;
+                let projects = store::projects(conn, org_id, viewer)?;
                 let docs = if words.is_empty() {
                     Vec::new()
                 } else {

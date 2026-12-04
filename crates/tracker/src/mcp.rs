@@ -383,7 +383,7 @@ impl Tracker {
     }
 
     async fn get_issue(&self, ctx: &Ctx, key: &str, who: &People) -> Result<Value, Failure> {
-        let org_id = ctx.org_id;
+        let (org_id, viewer) = (ctx.org_id, crate::viewer(ctx));
         let issue = self.issue(ctx, key).await?;
         let issue_id = issue.id;
         let (children, relations, attachments, links) = self
@@ -393,12 +393,12 @@ impl Tracker {
                     store::issues(
                         conn,
                         org_id,
-                        "i.parent_id = ?",
+                        &format!("i.parent_id = ? AND {}", store::visible(viewer)),
                         vec![Sql::from(issue_id)],
                         "i.sort, i.id",
                         500,
                     )?,
-                    store::relations(conn, issue_id)?,
+                    store::relations(conn, issue_id, viewer)?,
                     store::attachments(conn, issue_id)?,
                     store::links(conn, issue_id)?,
                 ))
@@ -496,12 +496,12 @@ impl Tracker {
         args: &Value,
         who: &People,
     ) -> Result<Option<Value>, Failure> {
-        let org_id = ctx.org_id;
+        let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
         Ok(Some(match name {
             "list_projects" => {
                 let projects = self
                     .db
-                    .call(move |conn| store::projects(conn, org_id))
+                    .call(move |conn| store::projects(conn, org_id, viewer))
                     .await?;
                 projects
                     .iter()
@@ -556,11 +556,11 @@ impl Tracker {
         project: String,
         who: &People,
     ) -> Result<Value, Failure> {
-        let org_id = ctx.org_id;
+        let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
         let found = self
             .db
             .call(move |conn| {
-                let Some(project) = store::projects(conn, org_id)?.into_iter().find(|p| {
+                let Some(project) = store::projects(conn, org_id, viewer)?.into_iter().find(|p| {
                     p.prefix.eq_ignore_ascii_case(&project) || p.name.eq_ignore_ascii_case(&project)
                 }) else {
                     return Ok(None);

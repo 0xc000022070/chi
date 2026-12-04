@@ -16,13 +16,13 @@ const INBOX: &str = "SELECT n.id, n.text, coalesce(p.prefix || '-' || i.number, 
      FROM notifications n LEFT JOIN issues i ON i.id = n.issue_id LEFT JOIN projects p ON p.id = i.project_id WHERE n.org_id = ? AND n.user_id = ?";
 const ACTIVITY: &str = "SELECT * FROM (
        SELECT i.created_at AS at, 'created' AS kind, p.prefix || '-' || i.number AS ref, i.title, i.creator, '', '', ''
-         FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.org_id = ?1 AND i.created_at < ?2
+         FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.org_id = ?1 AND i.created_at < ?2 AND {visible}
        UNION ALL
        SELECT h.at, 'changed', p.prefix || '-' || i.number, i.title, h.actor, h.field, h.old, h.new
-         FROM history h JOIN issues i ON i.id = h.issue_id JOIN projects p ON p.id = i.project_id WHERE i.org_id = ?1 AND h.at < ?2
+         FROM history h JOIN issues i ON i.id = h.issue_id JOIN projects p ON p.id = i.project_id WHERE i.org_id = ?1 AND h.at < ?2 AND {visible}
        UNION ALL
        SELECT c.created_at, 'commented', p.prefix || '-' || i.number, i.title, c.author, '', '', c.body
-         FROM comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id WHERE i.org_id = ?1 AND c.created_at < ?2
+         FROM comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id WHERE i.org_id = ?1 AND c.created_at < ?2 AND {visible}
        UNION ALL
        SELECT d.updated_at, CASE WHEN d.updated_at = d.created_at THEN 'wrote' ELSE 'edited' END, CAST(d.id AS TEXT), d.title, d.author, '', '', ''
          FROM documents d WHERE d.org_id = ?1 AND d.updated_at < ?2
@@ -189,7 +189,8 @@ impl Tracker {
         }
         params.extend(filter.params.iter().cloned());
         params.push(Value::from(limit));
-        let sql = format!("{sql} AND {} ORDER BY 5 DESC LIMIT ?", filter.condition());
+        let hidden = if scope == "projects" { format!(" AND p.id NOT IN {}", crate::store::hidden(crate::viewer(ctx))) } else { String::new() };
+        let sql = format!("{sql}{hidden} AND {} ORDER BY 5 DESC LIMIT ?", filter.condition());
         let rows = self.rows(sql, params).await?;
         Ok(rows.into_iter().map(|row| row_item(scope, row, &who)).collect())
     }
@@ -206,12 +207,12 @@ impl Tracker {
             .await
     }
 
-    pub async fn activity(&self, org_id: i64, before: i64, limit: i64) -> Result<Vec<Item>, Failure> {
+    pub async fn activity(&self, org_id: i64, viewer: i64, before: i64, limit: i64) -> Result<Vec<Item>, Failure> {
         let who = self.people(org_id).await?;
         let rows: Vec<Change> = self
             .db
             .call(move |conn| {
-                conn.prepare(ACTIVITY)?
+                conn.prepare(&ACTIVITY.replace("{visible}", &crate::store::visible(viewer)))?
                     .query_map((org_id, before, limit), |row| {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?))
                     })?
