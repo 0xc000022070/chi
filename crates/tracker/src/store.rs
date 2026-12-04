@@ -1521,6 +1521,7 @@ pub struct Notification {
     pub text: String,
     pub created_at: i64,
     pub read: bool,
+    pub snoozed: bool,
 }
 
 pub fn notifications(
@@ -1531,9 +1532,9 @@ pub fn notifications(
     limit: i64,
 ) -> Result<Vec<Notification>> {
     conn.prepare(
-        "SELECT n.id, coalesce(p.prefix || '-' || i.number, ''), coalesce(i.title, ''), n.actor, n.text, n.created_at, n.read_at IS NOT NULL
+        "SELECT n.id, coalesce(p.prefix || '-' || i.number, ''), coalesce(i.title, ''), n.actor, n.text, n.created_at, n.read_at IS NOT NULL, n.snoozed_until > unixepoch()
          FROM notifications n LEFT JOIN issues i ON i.id = n.issue_id LEFT JOIN projects p ON p.id = i.project_id
-         WHERE n.org_id = ?1 AND n.user_id = ?2 AND (NOT ?3 OR n.read_at IS NULL) ORDER BY n.id DESC LIMIT ?4",
+         WHERE n.org_id = ?1 AND n.user_id = ?2 AND (NOT ?3 OR (n.read_at IS NULL AND n.snoozed_until <= unixepoch())) ORDER BY n.id DESC LIMIT ?4",
     )?
     .query_map((org_id, user_id, unread, limit), |row| {
         Ok(Notification {
@@ -1544,6 +1545,7 @@ pub fn notifications(
             text: row.get(4)?,
             created_at: row.get(5)?,
             read: row.get(6)?,
+            snoozed: row.get(7)?,
         })
     })?
     .collect()
@@ -1556,6 +1558,20 @@ mod tests {
 
     fn changes(json: serde_json::Value) -> Changes {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn snoozed_notifications_leave_unread_until_they_wake() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO notifications (org_id, user_id, text, created_at, snoozed_until) VALUES (1, 1, 'later', 0, unixepoch() + 3600), (1, 1, 'woke', 0, unixepoch() - 1), (1, 1, 'now', 0, 0);",
+        )
+        .unwrap();
+        let unread = notifications(&conn, 1, 1, true, 10).unwrap();
+        assert_eq!(unread.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["now", "woke"]);
+        assert!(notifications(&conn, 1, 1, false, 10).unwrap().iter().any(|n| n.snoozed && n.text == "later"));
     }
 
     #[test]

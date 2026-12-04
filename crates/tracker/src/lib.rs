@@ -299,6 +299,9 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("issues", "archived_at", "INTEGER"),
         ("issues", "repeat", "TEXT NOT NULL DEFAULT ''"),
         ("issues", "repeat_next", "TEXT NOT NULL DEFAULT ''"),
+        ("notifications", "snoozed_until", "INTEGER NOT NULL DEFAULT 0"),
+        ("projects", "auto_close_months", "INTEGER NOT NULL DEFAULT 0"),
+        ("projects", "auto_archive_months", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         shell::add_column(conn, table, column, decl)?;
     }
@@ -359,6 +362,10 @@ impl Tracker {
             match self.db.call(recur::run).await {
                 Ok(orgs) => orgs.into_iter().for_each(|org| self.shell.publish(org, "issues")),
                 Err(Failure(_, message)) => eprintln!("tracker: repeating issues failed: {message}"),
+            }
+            match self.db.call(recur::sweep).await {
+                Ok(orgs) => orgs.into_iter().for_each(|org| self.shell.publish(org, "issues")),
+                Err(Failure(_, message)) => eprintln!("tracker: auto-closing issues failed: {message}"),
             }
             tokio::time::sleep(std::time::Duration::from_secs(600)).await;
         }
@@ -1037,13 +1044,13 @@ impl Tracker {
             .await
     }
 
-    pub async fn mark(&self, ctx: &Ctx, id: Option<i64>, read: bool) -> Result<(), Failure> {
+    pub async fn mark(&self, ctx: &Ctx, id: Option<i64>, read: bool, snooze: i64) -> Result<(), Failure> {
         let (org_id, user) = (ctx.org_id, ctx.user_id);
         self.db
             .call(move |conn| {
                 conn.execute(
-                    "UPDATE notifications SET read_at = CASE WHEN ?4 THEN coalesce(read_at, ?5) END WHERE org_id = ?1 AND user_id = ?2 AND (?3 IS NULL OR id = ?3)",
-                    (org_id, user, id, read, shell::now()),
+                    "UPDATE notifications SET read_at = CASE WHEN ?4 THEN coalesce(read_at, ?5) END, snoozed_until = CASE WHEN ?6 > 0 THEN ?5 + ?6 ELSE 0 END WHERE org_id = ?1 AND user_id = ?2 AND (?3 IS NULL OR id = ?3)",
+                    (org_id, user, id, read, shell::now(), snooze),
                 )
             })
             .await?;
@@ -1055,7 +1062,7 @@ impl Tracker {
         let (org_id, user) = (ctx.org_id, ctx.user_id);
         let unread: i64 = self
             .db
-            .call(move |conn| conn.query_row("SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL", (org_id, user), |row| row.get(0)))
+            .call(move |conn| conn.query_row("SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL AND snoozed_until <= unixepoch()", (org_id, user), |row| row.get(0)))
             .await?;
         Ok(if unread == 0 {
             String::new()

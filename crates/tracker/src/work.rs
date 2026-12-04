@@ -303,7 +303,7 @@ async fn nav(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> 
         .call(move |conn| {
             cycles::ensure_org(conn, org_id)?;
             let unread: i64 = conn.query_row(
-                "SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL",
+                "SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL AND snoozed_until <= unixepoch()",
                 (org_id, user),
                 |row| row.get(0),
             )?;
@@ -987,16 +987,21 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
     ctx.require(Role::Maintainer)?;
     let team = team_of(&tracker, &ctx, &key).await?;
     let team_id = team.id;
-    let (states, (estimates, sla), cycles) = tracker
+    let (states, (estimates, sla), (cycles, close, archive)) = tracker
         .db
         .call(move |conn| {
             Ok((
                 store::team_states(conn, team_id)?,
                 store::team_settings(conn, team_id)?,
-                conn.query_row("SELECT cycle_weeks > 0 FROM projects WHERE id = ?1", [team_id], |row| row.get::<_, bool>(0))?,
+                conn.query_row("SELECT cycle_weeks > 0, auto_close_months, auto_archive_months FROM projects WHERE id = ?1", [team_id], |row| {
+                    Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+                })?,
             ))
         })
         .await?;
+    let months = |name: &str, current: i64| {
+        html! { select name=(name) { @for m in [0, 1, 3, 6, 12] { option value=(m) selected[m == current] { @if m == 0 { "Never" } @else { (m) " months" } } } } }
+    };
     Ok(org_page(
         &ctx,
         &format!("{} settings", team.name),
@@ -1019,6 +1024,9 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                 } }
                 h3 { "SLAs" }
                 label { input type="checkbox" name="sla" value="1" checked[sla]; " Urgent issues must be done in " (store::sla_hours(1).unwrap_or(0)) " hours and high ones in " (store::sla_hours(2).unwrap_or(0) / 24) " days" }
+                h3 { "Automations" }
+                label { "Auto-close triage, backlog and todo issues not updated for " (months("auto_close", close)) }
+                label { "Auto-archive done and cancelled issues closed for " (months("auto_archive", archive)) }
                 p { button.primary { "Save" } }
             }
         },
@@ -1035,6 +1043,8 @@ async fn save_team_settings(
     let team = team_of(&tracker, &ctx, &key).await?;
     let field = |name: &str| form.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()).unwrap_or_default();
     let (estimates, sla) = (field("estimates"), field("sla") == "1");
+    let months = |name: &str| field(name).parse::<i64>().unwrap_or(0).clamp(0, 12);
+    let (close, archive) = (months("auto_close"), months("auto_archive"));
     let names: Vec<(String, String)> = form
         .iter()
         .filter_map(|(key, value)| Some((key.strip_prefix("state_")?.to_owned(), value.clone())))
@@ -1042,7 +1052,12 @@ async fn save_team_settings(
     let team_id = team.id;
     tracker
         .db
-        .call(move |conn| store::atomic(conn, |tx| store::save_team_settings(tx, team_id, &estimates, sla, &names)))
+        .call(move |conn| {
+            store::atomic(conn, |tx| {
+                tx.execute("UPDATE projects SET auto_close_months = ?2, auto_archive_months = ?3 WHERE id = ?1", (team_id, close, archive))?;
+                store::save_team_settings(tx, team_id, &estimates, sla, &names)
+            })
+        })
         .await?
         .map_err(|message| Failure::bad_request(&message))?;
     tracker.shell.publish(ctx.org_id, "issues");

@@ -519,6 +519,14 @@ async fn inbox(
                         input type="hidden" name="id" value=(item.id);
                         @if item.read { button name="unread" value="1" { "mark unread" } } @else { button { "mark read" } }
                     }
+                    @if item.snoozed { span.dim { "snoozed" } }
+                    @else if !item.read {
+                        form.inline method="post" action="inbox/read" {
+                            input type="hidden" name="id" value=(item.id);
+                            select name="snooze" aria-label="snooze for" { option value="3600" { "1 hour" } option value="86400" { "1 day" } option value="604800" { "1 week" } }
+                            button { "snooze" }
+                        }
+                    }
                 }
             }
         },
@@ -531,6 +539,8 @@ struct ReadForm {
     id: Option<i64>,
     #[serde(default)]
     unread: Option<String>,
+    #[serde(default)]
+    snooze: Option<i64>,
 }
 
 async fn read(
@@ -538,7 +548,7 @@ async fn read(
     Extension(ctx): Extension<Ctx>,
     Form(form): Form<ReadForm>,
 ) -> Result<Redirect, Failure> {
-    tracker.mark(&ctx, form.id, form.unread.is_none()).await?;
+    tracker.mark(&ctx, form.id, form.unread.is_none() && form.snooze.is_none(), form.snooze.unwrap_or(0)).await?;
     Ok(Redirect::to(&ctx.href("/inbox")))
 }
 

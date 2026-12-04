@@ -709,7 +709,7 @@ impl Tracker {
                     .collect()
             }
             "mark_notification" => {
-                self.mark(ctx, args["id"].as_i64(), args["read"] != false)
+                self.mark(ctx, args["id"].as_i64(), args["read"] != false, 0)
                     .await?;
                 json!({ "ok": true })
             }

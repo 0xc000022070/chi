@@ -32,6 +32,43 @@ pub fn run(conn: &mut Connection) -> Result<Vec<i64>> {
     Ok(orgs)
 }
 
+const MONTH: i64 = 30 * 24 * 3600;
+
+const SWEEPS: [(&str, &str, &str, &str); 2] = [
+    (
+        "SELECT i.id, i.org_id, i.status FROM issues i JOIN projects p ON p.id = i.project_id
+         WHERE p.auto_close_months > 0 AND i.status IN ('triage', 'backlog', 'todo') AND i.archived_at IS NULL AND i.updated_at < ?1 - p.auto_close_months * ?2",
+        "status",
+        "UPDATE issues SET status = 'cancelled', completed_at = ?2, updated_at = ?2 WHERE id = ?1",
+        "cancelled",
+    ),
+    (
+        "SELECT i.id, i.org_id, '' FROM issues i JOIN projects p ON p.id = i.project_id
+         WHERE p.auto_archive_months > 0 AND i.status IN ('done', 'cancelled', 'duplicate') AND i.archived_at IS NULL
+           AND coalesce(i.completed_at, i.updated_at) < ?1 - p.auto_archive_months * ?2",
+        "archive",
+        "UPDATE issues SET archived_at = ?2 WHERE id = ?1",
+        "archived",
+    ),
+];
+
+pub fn sweep(conn: &mut Connection) -> Result<Vec<i64>> {
+    let (tx, at) = (conn.transaction()?, now());
+    let mut orgs = Vec::new();
+    for (query, field, update, new) in SWEEPS {
+        let due: Vec<(i64, i64, String)> = tx.prepare(query)?.query_map((at, MONTH), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<_>>()?;
+        for (id, org_id, old) in due {
+            tx.execute(update, (id, at))?;
+            tx.execute("INSERT INTO history (issue_id, actor, field, old, new, at) VALUES (?1, NULL, ?2, ?3, ?4, ?5)", (id, field, old, new, at))?;
+            orgs.push(org_id);
+        }
+    }
+    tx.commit()?;
+    orgs.sort_unstable();
+    orgs.dedup();
+    Ok(orgs)
+}
+
 fn copy(tx: &Connection, id: i64, project_id: i64, step: &str) -> Result<()> {
     let at = now();
     tx.execute(
@@ -72,5 +109,24 @@ mod tests {
         set(&conn, 1, "").unwrap();
         let next: String = conn.query_row("SELECT repeat_next FROM issues WHERE id = 1", [], |row| row.get(0)).unwrap();
         assert_eq!(next, "");
+    }
+
+    #[test]
+    fn sweep_closes_stale_open_issues_and_archives_old_closed_ones() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        let old = now() - 4 * MONTH;
+        conn.execute("INSERT INTO projects (org_id, prefix, name, created_at, auto_close_months, auto_archive_months) VALUES (1, 'ENG', 'Eng', 0, 3, 3)", []).unwrap();
+        conn.execute("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'OFF', 'Off', 0)", []).unwrap();
+        for (project, number, status) in [(1, 1, "backlog"), (1, 2, "in_progress"), (1, 3, "done"), (2, 1, "backlog")] {
+            conn.execute("INSERT INTO issues (org_id, project_id, number, title, status, created_at, updated_at, completed_at) VALUES (1, ?1, ?2, 'x', ?3, ?4, ?4, ?4)", (project, number, status, old)).unwrap();
+        }
+        conn.execute("INSERT INTO issues (org_id, project_id, number, title, status, created_at, updated_at) VALUES (1, 1, 4, 'fresh', 'todo', ?1, ?1)", [now()]).unwrap();
+        assert_eq!(sweep(&mut conn).unwrap(), [1]);
+        let state: Vec<(String, bool)> = conn.prepare("SELECT status, archived_at IS NOT NULL FROM issues ORDER BY id").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_>>().unwrap();
+        let expected = [("cancelled", false), ("in_progress", false), ("done", true), ("backlog", false), ("todo", false)];
+        assert_eq!(state, expected.map(|(s, a)| (s.to_owned(), a)));
+        assert!(sweep(&mut conn).unwrap().is_empty());
     }
 }
