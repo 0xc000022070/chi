@@ -2,9 +2,9 @@ use rusqlite::types::Value;
 
 use shell::find::tokens;
 
-use crate::{OPEN, PRIORITIES, People, STATUSES, split_identifier};
+use crate::{CLOSED, OPEN, PRIORITIES, People, STATUSES, split_identifier};
 
-pub const HELP: &str = "status: assignee:me|none|handle creator: label:|none project: priority: milestone:|none parent:ID|none \
+pub const HELP: &str = "status: assignee:me|none|handle creator: label:|none team: plan:|none cycle:current|upcoming|N|none priority: milestone:|none parent:ID|none \
 has:error|parent|children|estimate|due|links is:open|closed|blocked due:overdue since:7d before:2026-11-01 sort:updated|created|priority|due|manual, -key: negates, other words search the text";
 
 pub struct Compiled {
@@ -83,7 +83,7 @@ fn statuses(lower: &[String], params: &mut Vec<Value>) -> Result<String, String>
     for value in lower {
         match value.as_str() {
             "open" => wanted.extend(OPEN),
-            "closed" => wanted.extend(STATUSES.iter().filter(|status| !OPEN.contains(status))),
+            "closed" => wanted.extend(CLOSED),
             value => wanted.push(
                 *STATUSES
                     .iter()
@@ -103,7 +103,7 @@ fn statuses(lower: &[String], params: &mut Vec<Value>) -> Result<String, String>
 fn is(lower: &[String]) -> Result<String, String> {
     Ok(match lower.first().map(String::as_str) {
         Some("open") => format!("i.status IN ('{}')", OPEN.join("', '")),
-        Some("closed") => format!("i.status NOT IN ('{}')", OPEN.join("', '")),
+        Some("closed") => format!("i.status IN ('{}')", CLOSED.join("', '")),
         Some("blocked") => format!(
             "EXISTS (SELECT 1 FROM relations r JOIN issues b ON b.id = r.issue_id WHERE r.other_id = i.id AND r.kind = 'blocks' AND b.status IN ('{}'))",
             OPEN.join("', '")
@@ -183,7 +183,7 @@ fn condition(
         "is" => is(lower)?,
         "assignee" => people(values, me, who, params, "i.assignee"),
         "creator" => people(values, me, who, params, "i.creator"),
-        "project" => projects(values, params),
+        "project" | "team" => projects(values, params),
         "priority" => priorities(lower, params)?,
         "has" => has(lower)?,
         _ => link(key, value, values, lower, params)?,
@@ -197,19 +197,20 @@ fn link(
     lower: &[String],
     params: &mut Vec<Value>,
 ) -> Result<String, String> {
-    let none = lower == ["none"];
+    if lower == ["none"]
+        && let Some(condition) = unset(key)
+    {
+        return Ok(condition.to_owned());
+    }
     Ok(match key {
-        "label" if none => {
-            "NOT EXISTS (SELECT 1 FROM issue_labels il WHERE il.issue_id = i.id)".to_owned()
-        }
         "label" => named(
             values,
             params,
             "EXISTS (SELECT 1 FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = i.id AND l.name COLLATE NOCASE IN ({}))",
         ),
-        "milestone" if none => "i.milestone_id IS NULL".to_owned(),
+        "plan" => named(values, params, "pl.name COLLATE NOCASE IN ({})"),
+        "cycle" => cycle(lower, params),
         "milestone" => named(values, params, "m.name COLLATE NOCASE IN ({})"),
-        "parent" if none => "i.parent_id IS NULL".to_owned(),
         "parent" => parent(value, params)?,
         "due" if lower == ["overdue"] => format!(
             "i.due_date != '' AND i.due_date < date('now') AND i.status IN ('{}')",
@@ -217,6 +218,33 @@ fn link(
         ),
         _ => moment(key, lower, params)?,
     })
+}
+
+fn unset(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "label" => "NOT EXISTS (SELECT 1 FROM issue_labels il WHERE il.issue_id = i.id)",
+        "plan" => "i.plan_id IS NULL",
+        "cycle" => "i.cycle_id IS NULL",
+        "milestone" => "i.milestone_id IS NULL",
+        "parent" => "i.parent_id IS NULL",
+        _ => return None,
+    })
+}
+
+fn cycle(lower: &[String], params: &mut Vec<Value>) -> String {
+    lower
+        .iter()
+        .map(|value| match value.as_str() {
+            "current" => "(cy.starts_on <= date('now') AND cy.ends_on > date('now'))".to_owned(),
+            "upcoming" => "cy.starts_on > date('now')".to_owned(),
+            "previous" | "past" => "cy.ends_on <= date('now')".to_owned(),
+            number => {
+                params.push(Value::from(number.parse::<i64>().unwrap_or(-1)));
+                "cy.number = ?".to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ")
 }
 
 fn search(text: &[String], conditions: &mut Vec<String>, params: &mut Vec<Value>) {
@@ -333,5 +361,9 @@ mod tests {
             [Value::from("CHI".to_owned()), Value::from(12)]
         );
         assert_eq!(compile("http://x.y/a:b", 1, &who).unwrap().params.len(), 1);
+        let cycles = compile("cycle:current,3 team:ENG", 1, &who).unwrap();
+        assert!(cycles.condition.contains("cy.starts_on <= date('now')"), "{}", cycles.condition);
+        assert_eq!(cycles.params.len(), 3);
+        assert!(compile("is:closed", 1, &who).unwrap().condition.contains("'done'"));
     }
 }

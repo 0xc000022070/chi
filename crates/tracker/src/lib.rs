@@ -1,11 +1,17 @@
+mod customers;
+mod cycles;
 mod feed;
 mod github;
+mod initiatives;
+mod insights;
 mod linear;
 mod mcp;
 mod pages;
+mod plans;
 mod query;
 mod store;
 mod ui;
+mod work;
 
 use std::{path::Path as FsPath, path::PathBuf, sync::Arc};
 
@@ -22,7 +28,8 @@ pub use mcp::tools;
 pub use store::Issue;
 use store::{Saved, atomic};
 
-pub const STATUSES: [&str; 7] = [
+pub const STATUSES: [&str; 8] = [
+    "triage",
     "backlog",
     "todo",
     "in_progress",
@@ -32,6 +39,7 @@ pub const STATUSES: [&str; 7] = [
     "duplicate",
 ];
 pub const OPEN: [&str; 4] = ["backlog", "todo", "in_progress", "in_review"];
+pub const CLOSED: [&str; 3] = ["done", "cancelled", "duplicate"];
 pub const PRIORITIES: [&str; 5] = ["none", "urgent", "high", "medium", "low"];
 const MAX_UPLOAD: usize = 25 * 1024 * 1024;
 const MAX_COMMENT: usize = 100_000;
@@ -155,6 +163,9 @@ pub struct Changes {
     pub milestone: Option<String>,
     pub parent: Option<String>,
     pub due_date: Option<String>,
+    pub plan: Option<String>,
+    pub cycle: Option<String>,
+    pub plan_milestone: Option<String>,
     #[serde(default, deserialize_with = "label_list")]
     pub labels: Option<Vec<String>>,
     pub sort: Option<f64>,
@@ -270,6 +281,28 @@ fn describe(field: &str, old: &str, new: &str) -> String {
     }
 }
 
+fn migrate(path: &FsPath) -> rusqlite::Result<()> {
+    migrate_conn(&rusqlite::Connection::open(path)?)
+}
+
+fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    for (table, column, decl) in [
+        ("issues", "plan_id", "INTEGER REFERENCES plans(id) ON DELETE SET NULL"),
+        ("issues", "cycle_id", "INTEGER REFERENCES cycles(id) ON DELETE SET NULL"),
+        ("projects", "cycle_weeks", "INTEGER NOT NULL DEFAULT 0"),
+        ("projects", "cycle_start", "TEXT NOT NULL DEFAULT ''"),
+        ("projects", "estimates", "TEXT NOT NULL DEFAULT ''"),
+        ("projects", "sla", "INTEGER NOT NULL DEFAULT 0"),
+        ("issues", "plan_milestone_id", "INTEGER REFERENCES plan_milestones(id) ON DELETE SET NULL"),
+    ] {
+        shell::add_column(conn, table, column, decl)?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS issues_by_plan ON issues (plan_id);
+         CREATE INDEX IF NOT EXISTS issues_by_cycle ON issues (cycle_id);",
+    )
+}
+
 impl Tracker {
     pub fn open(
         data: &FsPath,
@@ -278,8 +311,9 @@ impl Tracker {
         bugs: Bugs,
         runs: runs::Runs,
     ) -> Result<Self, String> {
-        let db = Db::open(&data.join("tracker.db"), include_str!("schema.sql"))
-            .map_err(|e| e.to_string())?;
+        let path = data.join("tracker.db");
+        let db = Db::open(&path, include_str!("schema.sql")).map_err(|e| e.to_string())?;
+        migrate(&path).map_err(|e| e.to_string())?;
         let files = data.join("tracker").join("files");
         std::fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
         let github_secret = std::env::var("CHI_GITHUB_SECRET")
@@ -346,7 +380,7 @@ impl Tracker {
     }
 
     pub fn ui(&self) -> Router {
-        ui::routes().merge(pages::routes()).with_state(self.clone())
+        ui::routes().merge(pages::routes()).merge(work::routes()).merge(initiatives::routes()).merge(insights::routes()).merge(customers::routes()).with_state(self.clone())
     }
 
     pub fn api(&self) -> Router {
@@ -382,9 +416,12 @@ impl Tracker {
             .order
             .or_else(|| query::order(default_order))
             .unwrap_or("i.updated_at DESC");
-        let org_id = ctx.org_id;
+        let (org_id, cycles) = (ctx.org_id, text.contains("cycle:"));
         self.db
             .call(move |conn| {
+                if cycles {
+                    cycles::ensure_org(conn, org_id)?;
+                }
                 store::issues(
                     conn,
                     org_id,

@@ -1,0 +1,209 @@
+use axum::{
+    Extension, Router,
+    extract::{Query, State},
+    response::Html,
+    routing::get,
+};
+use maud::{PreEscaped, html};
+use rusqlite::{Connection, Result};
+use serde::Deserialize;
+use shell::{Ctx, Failure, ago, markdown, now, org_page};
+
+use crate::{
+    PRIORITIES, Tracker,
+    ui::{AUTOSUBMIT, status_name},
+    work::{health, meter},
+};
+
+const WEEK: i64 = 7 * 86_400;
+const WEEKS: i64 = 12;
+
+pub fn routes() -> Router<Tracker> {
+    Router::new().route("/pulse", get(pulse)).route("/insights", get(insights))
+}
+
+struct Post {
+    plan_id: i64,
+    plan: String,
+    author: Option<i64>,
+    health: String,
+    body: String,
+    created_at: i64,
+}
+
+fn posts(conn: &Connection, org_id: i64) -> Result<Vec<Post>> {
+    conn.prepare(
+        "SELECT p.id, p.name, u.author, u.health, u.body, u.created_at FROM plan_updates u JOIN plans p ON p.id = u.plan_id
+         WHERE p.org_id = ?1 ORDER BY u.created_at DESC, u.id DESC LIMIT 100",
+    )?
+    .query_map([org_id], |row| {
+        Ok(Post { plan_id: row.get(0)?, plan: row.get(1)?, author: row.get(2)?, health: row.get(3)?, body: row.get(4)?, created_at: row.get(5)? })
+    })?
+    .collect()
+}
+
+async fn pulse(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Html<String>, Failure> {
+    let org_id = ctx.org_id;
+    let posts = tracker.db.call(move |conn| posts(conn, org_id)).await?;
+    let who = tracker.people(org_id).await?;
+    Ok(org_page(
+        &ctx,
+        "Pulse",
+        html! {
+            header.head { h1 { "Pulse" } }
+            div data-live="issues" {
+                @if posts.is_empty() { p.empty { "No project updates yet. Updates posted on any project show up here, newest first." } }
+                @for post in &posts {
+                    div.frame {
+                        span.dim { (health(&post.health)) " " a href={ "plans/" (post.plan_id) } { (post.plan) } @if post.author.is_some() { " · @" (who.name(post.author)) } " · " (ago(post.created_at)) }
+                        div.md { (markdown(&post.body)) }
+                    }
+                }
+            }
+        },
+    ))
+}
+
+#[derive(Deserialize)]
+struct Slice {
+    #[serde(default)]
+    by: String,
+    #[serde(default)]
+    scope: String,
+}
+
+const BY: [&str; 8] = ["status", "priority", "assignee", "team", "project", "cycle", "label", "customer"];
+const SCOPES: [&str; 3] = ["open", "completed", "all"];
+
+fn slice(conn: &Connection, org_id: i64, by: &str, scope: &str) -> Result<Vec<(Option<String>, i64)>> {
+    let (key, join) = match by {
+        "priority" => ("CAST(i.priority AS TEXT)", ""),
+        "assignee" => ("CAST(i.assignee AS TEXT)", ""),
+        "team" => ("p.name", ""),
+        "project" => ("pl.name", ""),
+        "cycle" => ("p.prefix || ' cycle ' || c.number", ""),
+        "label" => ("l.name", "LEFT JOIN issue_labels il ON il.issue_id = i.id LEFT JOIN labels l ON l.id = il.label_id"),
+        "customer" => ("cu.name", "LEFT JOIN customer_requests cr ON cr.issue_id = i.id LEFT JOIN customers cu ON cu.id = cr.customer_id"),
+        _ => ("i.status", ""),
+    };
+    let filter = match scope {
+        "completed" => "i.status = 'done'",
+        "all" => "1",
+        _ => "i.status NOT IN ('done', 'cancelled', 'duplicate')",
+    };
+    let sql = format!(
+        "SELECT {key}, count(DISTINCT i.id) FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN plans pl ON pl.id = i.plan_id
+         LEFT JOIN cycles c ON c.id = i.cycle_id {join} WHERE i.org_id = ?1 AND {filter} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50"
+    );
+    conn.prepare(&sql)?.query_map([org_id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+}
+
+fn weekly(conn: &Connection, column: &str, org_id: i64, now: i64) -> Result<Vec<i64>> {
+    let mut weeks = vec![0; WEEKS as usize];
+    let sql = format!("SELECT (?2 - {column}) / ?3, count(*) FROM issues WHERE org_id = ?1 AND {column} > ?2 - ?3 * ?4 GROUP BY 1");
+    for row in conn.prepare(&sql)?.query_map((org_id, now, WEEK, WEEKS), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
+        let (ago, n) = row?;
+        if let Some(slot) = weeks.get_mut((WEEKS - 1 - ago) as usize) {
+            *slot = n;
+        }
+    }
+    Ok(weeks)
+}
+
+fn weeks(conn: &Connection, org_id: i64, now: i64) -> Result<Vec<(i64, i64)>> {
+    Ok(weekly(conn, "created_at", org_id, now)?.into_iter().zip(weekly(conn, "completed_at", org_id, now)?).collect())
+}
+
+fn label(by: &str, key: Option<String>, who: &crate::People) -> String {
+    match (by, key) {
+        ("assignee", None) => "Unassigned".to_owned(),
+        (_, None) => format!("No {by}"),
+        ("status", Some(s)) => status_name(&s),
+        ("priority", Some(p)) => status_name(PRIORITIES.get(p.parse::<usize>().unwrap_or(0)).copied().unwrap_or("none")),
+        ("assignee", Some(a)) => format!("@{}", who.name(a.parse().ok())),
+        (_, Some(name)) => name,
+    }
+}
+
+async fn insights(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Query(pick): Query<Slice>) -> Result<Html<String>, Failure> {
+    let (org_id, now) = (ctx.org_id, now());
+    let by = BY.into_iter().find(|b| *b == pick.by).unwrap_or("status");
+    let scope = SCOPES.into_iter().find(|s| *s == pick.scope).unwrap_or("open");
+    let (rows, weeks) = tracker.db.call(move |conn| Ok((slice(conn, org_id, by, scope)?, weeks(conn, org_id, now)?))).await?;
+    let who = tracker.people(org_id).await?;
+    let rows: Vec<_> = rows.into_iter().map(|(key, n)| (label(by, key, &who), n)).collect();
+    let top = rows.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+    let max = weeks.iter().map(|(a, b)| *a.max(b)).max().unwrap_or(0).max(1);
+    Ok(org_page(
+        &ctx,
+        "Insights",
+        html! {
+            header.head { h1 { "Insights" } }
+            form.auto.toolbar method="get" action="insights" {
+                label { "Group by " select name="by" { @for b in BY { option value=(b) selected[b == by] { (b) } } } }
+                label { "Issues " select name="scope" { @for s in SCOPES { option value=(s) selected[s == scope] { (s) } } } }
+                noscript { button { "Show" } }
+            }
+            script { (PreEscaped(AUTOSUBMIT)) }
+            div data-live="issues" {
+                section {
+                    h2 { (status_name(scope)) " issues by " (by) }
+                    @if rows.is_empty() { p.dim { "Nothing yet." } }
+                    div.table {
+                        @for (name, n) in &rows {
+                            div.trow.insight { span { (name) } span.dim { (n) } span { (meter(n * 100 / top)) } }
+                        }
+                    }
+                }
+                section {
+                    h2 { "Created and completed per week" }
+                    div.table {
+                        div.thead.insight { span { "Week" } span { "Created" } span { "Completed" } }
+                        @for (i, (created, completed)) in weeks.iter().enumerate() {
+                            @let ago = WEEKS - 1 - i as i64;
+                            div.trow.insight {
+                                span { @match ago { 0 => { "this week" } 1 => { "last week" } n => { (n) " weeks ago" } } }
+                                span { (meter(created * 100 / max)) " " (created) }
+                                span { (meter(completed * 100 / max)) " " (completed) }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slices_group_by_field_and_scope_and_weeks_run_oldest_first() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (id INTEGER PRIMARY KEY, prefix TEXT, name TEXT);
+             CREATE TABLE plans (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE cycles (id INTEGER PRIMARY KEY, number INTEGER);
+             CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE issue_labels (issue_id INTEGER, label_id INTEGER);
+             CREATE TABLE issues (id INTEGER PRIMARY KEY, org_id INTEGER, project_id INTEGER, plan_id INTEGER, cycle_id INTEGER, status TEXT, priority INTEGER, assignee INTEGER, created_at INTEGER, completed_at INTEGER);
+             INSERT INTO projects VALUES (1, 'CORE', 'Core');
+             INSERT INTO cycles VALUES (1, 4);
+             INSERT INTO labels VALUES (1, 'bug'), (2, 'ui');
+             INSERT INTO issue_labels VALUES (1, 1), (2, 1), (2, 2);
+             INSERT INTO issues VALUES (1, 1, 1, NULL, 1, 'done', 2, NULL, 1000000 - 100, 1000000 - 50),
+                                       (2, 1, 1, NULL, NULL, 'todo', 1, 7, 1000000 - 604800 - 1, NULL),
+                                       (3, 2, 1, NULL, NULL, 'todo', 1, 7, 1000000 - 100, NULL);",
+        )
+        .unwrap();
+        let s = |by, scope| slice(&conn, 1, by, scope).unwrap();
+        assert_eq!(s("priority", "open"), [(Some("1".to_owned()), 1)]);
+        assert_eq!(s("label", "all"), [(Some("bug".to_owned()), 2), (Some("ui".to_owned()), 1)]);
+        assert_eq!(s("cycle", "all"), [(None, 1), (Some("CORE cycle 4".to_owned()), 1)]);
+        assert_eq!(s("status", "completed"), [(Some("done".to_owned()), 1)]);
+        assert_eq!(s("x; DROP TABLE issues", "all").len(), 2);
+        let w = weeks(&conn, 1, 1_000_000).unwrap();
+        assert_eq!((w[11], w[10]), ((1, 1), (1, 0)));
+    }
+}

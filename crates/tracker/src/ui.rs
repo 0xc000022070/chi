@@ -10,7 +10,7 @@ use serde::Deserialize;
 use shell::{Ctx, Failure, Role, ago, autolink, markdown, org_page, url_encode};
 
 use crate::{
-    Changes, INLINE, Issue, MAX_UPLOAD, PRIORITIES, People, STATUSES, Tracker, describe, query,
+    Changes, INLINE, Issue, MAX_UPLOAD, PRIORITIES, People, STATUSES, Tracker, describe, query, work,
     store::{self, Attachment, Comment, Event, Link, Milestone, Project, Relation},
 };
 
@@ -27,7 +27,7 @@ s.addEventListener('drop',async e=>{e.preventDefault();s.classList.remove('over'
 const a=prev?+prev.dataset.sort:null,b=next?+next.dataset.sort:null,sort=a!=null&&b!=null?(a+b)/2:a!=null?a+1:b!=null?b-1:0;drag.dataset.sort=sort;next?s.insertBefore(drag,next):s.append(drag);
 const r=await fetch('issues/'+drag.dataset.key+'/move',{method:'POST',body:new URLSearchParams({status:s.dataset.status,sort})});if(!r.ok)location.reload()})})"#;
 
-const AUTOSUBMIT: &str = "document.querySelectorAll('form.auto').forEach(f=>f.addEventListener('change',()=>f.requestSubmit()))";
+pub(crate) const AUTOSUBMIT: &str = "document.querySelectorAll('form.auto').forEach(f=>f.addEventListener('change',()=>f.requestSubmit()))";
 
 pub fn routes() -> Router<Tracker> {
     Router::new()
@@ -49,7 +49,17 @@ pub fn routes() -> Router<Tracker> {
 }
 
 pub fn status_name(status: &str) -> String {
-    status.replace('_', " ")
+    match status {
+        "in_progress" => "In Progress".into(),
+        "in_review" => "In Review".into(),
+        "cancelled" => "Canceled".into(),
+        "none" => "No priority".into(),
+        _ => {
+            let words = status.replace('_', " ");
+            let mut chars = words.chars();
+            chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+        }
+    }
 }
 
 pub fn badge(status: &str) -> Markup {
@@ -85,6 +95,8 @@ struct Listing {
     q: Option<String>,
     #[serde(default)]
     layout: String,
+    #[serde(default)]
+    group: String,
 }
 
 async fn list(
@@ -108,10 +120,12 @@ async fn list(
         Err(Failure(_, message)) => (Vec::new(), Some(message)),
     };
     let (org_id, user) = (ctx.org_id, ctx.user_id);
-    let views = tracker
+    let (views, plans) = tracker
         .db
-        .call(move |conn| store::views(conn, org_id, user))
+        .call(move |conn| Ok((store::views(conn, org_id, user)?, crate::plans::plans(conn, org_id)?)))
         .await?;
+    let group = if work::GROUPS.contains(&listing.group.as_str()) { listing.group.as_str() } else { "status" };
+    let lists = work::Lists { who: &who, plans: &plans, can: ctx.role >= Role::Maintainer, back: format!("issues?q={}&group={group}", url_encode(&q)) };
     let layout = if board { "board" } else { "list" };
     let here =
         |query: &str, layout: &str| format!("issues?q={}&layout={layout}", url_encode(query));
@@ -124,9 +138,10 @@ async fn list(
                 @for view in &views { a href=(here(&view.query, &view.layout)) aria-current=[(view.query == q).then_some("page")] { (view.name) } }
                 a.end href=(here(&q, if board { "list" } else { "board" })) { (if board { "list" } else { "board" }) }
             }
-            form method="get" action="issues" {
+            form.auto method="get" action="issues" {
                 input type="search" name="q" value=(q) placeholder="status:todo assignee:me label:bug crash" aria-label="Filter issues";
                 input type="hidden" name="layout" value=(layout);
+                @if !board { label.dim { "group by " select name="group" { @for g in work::GROUPS { option value=(g) selected[g == group] { (if g == "plan" { "project" } else { g }) } } } } }
             }
             @if let Some(problem) = problem { p.error { (problem) } } @else { p.dim { (issues.len()) " issues · " a href="issues/new" data-key="c" { "new issue" } " · " a href="views" { "views" } } }
             details.add {
@@ -141,12 +156,12 @@ async fn list(
             }
             @if board {
                 div.board {
-                    @for status in STATUSES.iter().filter(|status| **status != "duplicate") {
+                    @for status in STATUSES.iter().filter(|status| !["duplicate", "triage"].contains(*status)) {
                         section data-status=(status) {
                             h3 { (status_name(status)) " " span.dim { (issues.iter().filter(|issue| issue.status == *status).count()) } }
                             @for issue in issues.iter().filter(|issue| issue.status == *status) {
                                 a.card href={ "issues/" (issue.identifier()) } data-key=(issue.identifier()) data-sort=(issue.sort) {
-                                    span { (issue.identifier()) @if issue.priority > 0 { " · " (priority(issue.priority)) } @if issue.assignee.is_some() { " · @" (who.name(issue.assignee)) } }
+                                    span { (work::priority_icon(issue.priority)) " " (issue.identifier()) @if issue.assignee.is_some() { " · @" (who.name(issue.assignee)) } }
                                     (issue.title)
                                 }
                             }
@@ -155,7 +170,7 @@ async fn list(
                 }
                 @if ctx.role >= Role::Maintainer { script { (PreEscaped(BOARD)) } }
             } @else {
-                @for issue in &issues { (row(issue, &who)) }
+                (work::issue_list(&issues, group, &lists))
             }
         },
     ))
@@ -169,9 +184,13 @@ struct Prefill {
     parent: String,
     #[serde(default)]
     project: String,
+    #[serde(default)]
+    plan: String,
+    #[serde(default)]
+    more: String,
 }
 
-fn people_select(name: &str, who: &People, current: Option<i64>, key: Option<&str>) -> Markup {
+pub(crate) fn people_select(name: &str, who: &People, current: Option<i64>, key: Option<&str>) -> Markup {
     html! {
         select name=(name) data-key=[key] {
             option value="" { "nobody" }
@@ -193,12 +212,13 @@ async fn new_issue(
 ) -> Result<Html<String>, Failure> {
     ctx.require(Role::Maintainer)?;
     let org_id = ctx.org_id;
-    let (projects, templates) = tracker
+    let (projects, templates, plans) = tracker
         .db
         .call(move |conn| {
             Ok((
                 store::projects(conn, org_id)?,
                 store::templates(conn, org_id)?,
+                crate::plans::plans(conn, org_id)?,
             ))
         })
         .await?;
@@ -230,41 +250,69 @@ async fn new_issue(
         .unwrap_or_else(|| "backlog".to_owned());
     let current_priority = query::priority(&field("priority")).unwrap_or(0) as usize;
     let assignee = who.find(&field("assignee")).map(|person| person.id);
+    let team_id = projects
+        .iter()
+        .find(|p| p.prefix.eq_ignore_ascii_case(&project) || p.name.eq_ignore_ascii_case(&project))
+        .or(projects.first())
+        .map(|p| p.id);
+    let states = match team_id {
+        Some(id) => tracker.db.call(move |conn| store::team_states(conn, id)).await?,
+        None => STATUSES.iter().map(|s| (*s, status_name(s))).collect(),
+    };
     Ok(org_page(
         &ctx,
         "new issue",
         html! {
-            h1 { "New issue" }
             @if projects.is_empty() { p.error { "Create a project first: " a href="projects" { "projects" } } }
             @if !templates.is_empty() {
                 p.dim { "templates: " @for template in &templates { a href={ "issues/new?template=" (url_encode(&template.name)) "&parent=" (prefill.parent) "&project=" (url_encode(&prefill.project)) } { (template.name) } " " } }
             }
-            form method="post" action="issues" {
-                label { "title " input name="title" required autofocus value=(template.map(|t| t.title.as_str()).unwrap_or("")); }
-                label { "description (Markdown, @mention people, CHI-12 links issues) " textarea name="description" rows="10" { (template.map(|t| t.description.as_str()).unwrap_or("")) } }
-                label { "project " select name="project" { @for p in &projects { option value=(p.prefix) selected[p.prefix.eq_ignore_ascii_case(&project) || p.name.eq_ignore_ascii_case(&project)] { (p.prefix) " · " (p.name) } } } }
-                label { "status " (select("status", &STATUSES, &status, None)) }
+            form #create.plan method="post" action=(if prefill.more.is_empty() { "issues" } else { "issues?more=1" }) {
+                h1.dim { "New issue" }
+                input.big name="title" required autofocus placeholder="Issue title" aria-label="title" value=(template.map(|t| t.title.as_str()).unwrap_or(""));
+                textarea name="description" rows="6" placeholder="Add description… Markdown, @mention people, CHI-12 links issues" aria-label="description" { (template.map(|t| t.description.as_str()).unwrap_or("")) }
+                div.props {
+                label { "team " select name="project" { @for p in &projects { option value=(p.prefix) selected[p.prefix.eq_ignore_ascii_case(&project) || p.name.eq_ignore_ascii_case(&project)] { (p.prefix) " · " (p.name) } } } }
+                label { "status " select name="status" { @for (s, name) in &states { option value=(s) selected[*s == status] { (name) } } } }
                 label { "priority " (select("priority", &PRIORITIES, PRIORITIES[current_priority.min(4)], None)) }
                 label { "assignee " (people_select("assignee", &who, assignee, None)) }
                 label { "labels, comma separated " input name="labels" value=(labels.unwrap_or_default()); }
                 label { "estimate " input name="estimate" type="number" min="0" max="1000" value=(field("estimate")); }
                 label { "due " input name="due_date" type="date"; }
                 label { "parent issue " input name="parent" value=(prefill.parent) placeholder="CHI-12"; }
-                button.primary { "create issue" }
+                label { "project " select name="plan" { option value="" { "none" } @for plan in &plans { option value=(plan.name) selected[plan.name == prefill.plan] { (plan.name) } } } }
+                label { "cycle " select name="cycle" { option value="" { "none" } option value="current" { "current cycle" } } }
+                }
+                p.actions {
+                    label { input #more type="checkbox" checked[!prefill.more.is_empty()]; " Create more" }
+                    button.primary { "Create issue" }
+                }
             }
+            script { (PreEscaped(MORE)) }
         },
     ))
+}
+
+const MORE: &str = "const more=document.getElementById('more'),create=document.getElementById('create');more.onchange=()=>create.action=more.checked?'issues?more=1':'issues'";
+
+#[derive(Deserialize)]
+struct More {
+    #[serde(default)]
+    more: String,
 }
 
 async fn create(
     State(tracker): State<Tracker>,
     Extension(ctx): Extension<Ctx>,
+    Query(more): Query<More>,
     Form(changes): Form<Changes>,
 ) -> Result<Redirect, Failure> {
     let issue = tracker.save(&ctx, None, changes).await?;
-    Ok(Redirect::to(
-        &ctx.href(&format!("/issues/{}", issue.identifier())),
-    ))
+    Ok(Redirect::to(&ctx.href(&if more.more.is_empty() {
+        format!("/issues/{}", issue.identifier())
+    } else {
+        format!("/issues/new?more=1&project={}&plan={}", issue.prefix, url_encode(&issue.plan))
+    })))
 }
 
 async fn from_error(
@@ -278,6 +326,7 @@ async fn from_error(
     ))
 }
 
+#[derive(Default)]
 struct Detail {
     comments: Vec<Comment>,
     history: Vec<Event>,
@@ -288,6 +337,25 @@ struct Detail {
     subscribed: bool,
     milestones: Vec<Milestone>,
     projects: Vec<Project>,
+    plans: Vec<crate::plans::Plan>,
+    cycles: Vec<crate::cycles::Cycle>,
+    states: Vec<(&'static str, String)>,
+    plan_milestones: Vec<crate::plans::Milestone>,
+    requests: Vec<crate::customers::Request>,
+    customers: Vec<crate::customers::Customer>,
+}
+
+fn choices(conn: &rusqlite::Connection, org_id: i64, project_id: i64, plan_id: Option<i64>) -> rusqlite::Result<Detail> {
+    Ok(Detail {
+        milestones: store::milestones(conn, project_id)?,
+        projects: store::projects(conn, org_id)?,
+        plans: crate::plans::plans(conn, org_id)?,
+        cycles: crate::cycles::cycles(conn, project_id)?,
+        states: store::team_states(conn, project_id)?,
+        plan_milestones: match plan_id { Some(plan) => crate::plans::milestones(conn, plan)?, None => Vec::new() },
+        customers: crate::customers::customers(conn, org_id)?,
+        ..Detail::default()
+    })
 }
 
 fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
@@ -331,28 +399,98 @@ fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
     }
 }
 
-fn properties(issue: &Issue, detail: &Detail, who: &People, can: bool) -> Markup {
+fn properties(issue: &Issue, detail: &Detail, who: &People, can: bool, me: &str) -> Markup {
+    let today = crate::cycles::today();
     html! {
         form.auto method="post" action={ "issues/" (issue.identifier()) } {
             fieldset disabled[!can] style="border:0;padding:0;margin:0" {
                 dl {
-                    dt { "status" } dd { (select("status", &STATUSES, &issue.status, Some("s"))) }
-                    dt { "priority" } dd { (select("priority", &PRIORITIES, issue.priority_name(), Some("p"))) }
-                    dt { "assignee" } dd { (people_select("assignee", who, issue.assignee, Some("a"))) }
-                    dt { "project" } dd { select name="project" { @for p in &detail.projects { option value=(p.prefix) selected[p.id == issue.project_id] { (p.prefix) " · " (p.name) } } } }
-                    dt { "milestone" } dd {
-                        select name="milestone" {
-                            option value="" { "none" }
-                            @for m in &detail.milestones { option value=(m.name) selected[Some(m.id) == issue.milestone_id] { (m.name) } }
+                    dt { "status" } dd {
+                        select name="status" data-key="s" {
+                            @for (status, name) in &detail.states { option value=(status) selected[*status == issue.status] { (name) } }
                         }
                     }
-                    dt { "labels" } dd { input name="labels" value=(issue.labels.join(", ")) placeholder="bug, ui"; }
-                    dt { "estimate" } dd { input name="estimate" type="number" min="0" max="1000" value=[issue.estimate]; }
-                    dt { "due" } dd { input name="due_date" type="date" value=(issue.due_date); }
-                    dt { "parent" } dd { input name="parent" value=(issue.parent) placeholder="CHI-12"; }
+                    @if let Some(due) = issue.sla_due() {
+                        dt { "SLA" } dd.sla.breached[due <= shell::now()] { @if due <= shell::now() { "breached " } "due " (shell::utc(due)[..16].replace('T', " ")) }
+                    }
+                    dt { "priority" } dd { (select("priority", &PRIORITIES, issue.priority_name(), Some("p"))) }
+                    dt { "assignee" } dd {
+                        (people_select("assignee", who, issue.assignee, Some("a")))
+                        button type="button" hidden data-key="i" value=(me) onclick="const s=this.form.elements.assignee;s.value=this.value;s.dispatchEvent(new Event('change',{bubbles:true}))" {}
+                    }
+                    dt { "team" } dd { select name="project" data-key="mod+M" { @for p in &detail.projects { option value=(p.prefix) selected[p.id == issue.project_id] { (p.prefix) " · " (p.name) } } } }
+                    @if !detail.milestones.is_empty() {
+                        dt { "milestone" } dd {
+                            select name="milestone" {
+                                option value="" { "none" }
+                                @for m in &detail.milestones { option value=(m.name) selected[Some(m.id) == issue.milestone_id] { (m.name) } }
+                            }
+                        }
+                    }
+                    dt { "project" } dd {
+                        select name="plan" data-key="P" {
+                            option value="none" { "none" }
+                            @for plan in &detail.plans { option value=(plan.name) selected[Some(plan.id) == issue.plan_id] { (plan.name) } }
+                        }
+                    }
+                    @if !detail.plan_milestones.is_empty() {
+                        dt { "project milestone" } dd {
+                            select name="plan_milestone" data-key="M" {
+                                option value="none" { "none" }
+                                @for m in &detail.plan_milestones { option value=(m.name) selected[m.name == issue.plan_milestone] { (m.name) } }
+                            }
+                        }
+                    }
+                    @if !detail.cycles.is_empty() {
+                        dt { "cycle" } dd {
+                            select name="cycle" data-key="C" {
+                                option value="none" { "none" }
+                                @for cycle in detail.cycles.iter().filter(|cycle| cycle.when(&today) != "past" || Some(cycle.id) == issue.cycle_id) {
+                                    option value=(cycle.number) selected[Some(cycle.id) == issue.cycle_id] { (cycle.title()) " · " (cycle.starts_on) }
+                                }
+                            }
+                        }
+                    }
+                    dt { "labels" } dd { input name="labels" data-key="l" value=(issue.labels.join(", ")) placeholder="bug, ui"; }
+                    dt { "estimate" } dd {
+                        @if issue.scale.is_empty() {
+                            input name="estimate" data-key="E" type="number" min="0" max="1000" value=[issue.estimate];
+                        } @else {
+                            select name="estimate" data-key="E" {
+                                option value="" { "none" }
+                                @for (points, label) in store::scale(&issue.scale) { option value=(points) selected[issue.estimate == Some(*points)] { (label) } }
+                            }
+                        }
+                    }
+                    dt { "due" } dd { input name="due_date" data-key="D" type="date" value=(issue.due_date); }
+                    dt { "parent" } dd { input name="parent" data-key="mod+P" value=(issue.parent) placeholder="CHI-12"; }
                 }
             }
             noscript { button { "save" } }
+        }
+    }
+}
+
+fn requests(detail: &Detail, who: &People, base: &str, can: bool) -> Markup {
+    html! {
+        h2 { "Customer requests" }
+        @for r in &detail.requests {
+            div.frame {
+                span.dim { a href={ "customers/" (r.customer_id) } { strong { (r.customer) } } @if r.author.is_some() { " · @" (who.name(r.author)) } " · " (ago(r.created_at)) }
+                @if !r.body.is_empty() { div.md { (markdown(&r.body)) } }
+                @if can { form.inline method="post" action={ (base) "/requests" } { button name="remove" value=(r.id) { "remove" } } }
+            }
+        }
+        @if can {
+            details.add {
+                summary { "add customer request" }
+                form method="post" action={ (base) "/requests" } {
+                    label { "customer " input name="customer" list="customers" required placeholder="Acme"; }
+                    datalist id="customers" { @for c in &detail.customers { option value=(c.name) {} } }
+                    label { "what they asked for " textarea name="body" rows="3" {} }
+                    button { "add request" }
+                }
+            }
         }
     }
 }
@@ -369,7 +507,7 @@ async fn issue(
         );
     }
     let who = tracker.people(ctx.org_id).await?;
-    let (org_id, id, project_id, user) = (ctx.org_id, issue.id, issue.project_id, ctx.user_id);
+    let (org_id, id, project_id, user, plan_id) = (ctx.org_id, issue.id, issue.project_id, ctx.user_id, issue.plan_id);
     let detail = tracker
         .db
         .call(move |conn| {
@@ -381,8 +519,8 @@ async fn issue(
                 links: store::links(conn, id)?,
                 children: store::issues(conn, org_id, "i.parent_id = ?", vec![id.into()], "i.sort, i.id", 200)?,
                 subscribed: conn.query_row("SELECT EXISTS (SELECT 1 FROM subscriptions WHERE issue_id = ?1 AND user_id = ?2)", (id, user), |row| row.get(0))?,
-                milestones: store::milestones(conn, project_id)?,
-                projects: store::projects(conn, org_id)?,
+                requests: crate::customers::requests(conn, org_id, "r.issue_id", id)?,
+                ..choices(conn, org_id, project_id, plan_id)?
             })
         })
         .await?;
@@ -394,10 +532,10 @@ async fn issue(
         html! {
             div data-live="issues" {
                 p.dim {
-                    a href={ "projects/" (issue.prefix) } { (issue.project) } " · " (key)
+                    a href={ "team/" (issue.prefix) } { (issue.project) } " › " (key)
                     @if !issue.parent.is_empty() { " · sub-issue of " (autolink(&issue.parent)) }
                     @if let Some(error) = issue.error_ref { " · from " a href={ "bugs/" (error) } { "error #" (error) } }
-                    " · opened by @" (who.name(issue.creator)) " " (ago(issue.created_at))
+                    " · opened " @if issue.creator.is_some() { "by @" (who.name(issue.creator)) " " } (ago(issue.created_at))
                 }
                 h1 { (issue.title) }
                 div.split {
@@ -406,6 +544,7 @@ async fn issue(
                         @if can {
                             details {
                                 summary.dim data-key="e" { "edit title and description" }
+                                button type="button" hidden data-key="r" onclick="const d=this.parentElement;d.open=true;d.querySelector('[name=title]').select()" {}
                                 form method="post" action=(base) {
                                     label { "title " input name="title" value=(issue.title) required; }
                                     label { "description " textarea name="description" rows="14" { (issue.description) } }
@@ -431,6 +570,8 @@ async fn issue(
                                 " " button { "relate" } " " button name="remove" value="1" { "unrelate" }
                             }
                         }
+
+                        (requests(&detail, &who, &base, can))
 
                         h2 { "Attachments" }
                         @for file in &detail.attachments {
@@ -474,9 +615,9 @@ async fn issue(
                         }
                     }
                     aside {
-                        (properties(&issue, &detail, &who, can))
+                        (properties(&issue, &detail, &who, can, &ctx.email))
                         form method="post" action={ (base) "/subscribe" } {
-                            @if detail.subscribed { button name="on" value="0" { "unsubscribe" } } @else { button name="on" value="1" { "subscribe" } }
+                            @if detail.subscribed { button name="on" value="0" data-key="S" { "unsubscribe" } } @else { button name="on" value="1" data-key="S" { "subscribe" } }
                         }
                         p.dim { "updated " (ago(issue.updated_at)) @if let Some(at) = issue.completed_at { br; "closed " (ago(at)) } }
                     }

@@ -11,7 +11,80 @@ CREATE TABLE IF NOT EXISTS projects (
   next_number INTEGER NOT NULL DEFAULT 1,
   linear_id TEXT UNIQUE,
   created_at INTEGER NOT NULL,
+  cycle_weeks INTEGER NOT NULL DEFAULT 0,
+  cycle_start TEXT NOT NULL DEFAULT '',
+  estimates TEXT NOT NULL DEFAULT '',
+  sla INTEGER NOT NULL DEFAULT 0,
   UNIQUE (org_id, prefix)
+);
+CREATE TABLE IF NOT EXISTS team_states (
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  status TEXT NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (project_id, status)
+);
+-- projects rows are what Linear calls teams; plans are Linear's projects.
+CREATE TABLE IF NOT EXISTS plans (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'planned',
+  priority INTEGER NOT NULL DEFAULT 0,
+  health TEXT NOT NULL DEFAULT '',
+  lead INTEGER,
+  team_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  start_date TEXT NOT NULL DEFAULT '',
+  target_date TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  linear_id TEXT UNIQUE,
+  UNIQUE (org_id, name)
+);
+CREATE TABLE IF NOT EXISTS plan_updates (
+  id INTEGER PRIMARY KEY,
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  author INTEGER,
+  health TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  linear_id TEXT UNIQUE
+);
+CREATE TABLE IF NOT EXISTS plan_milestones (
+  id INTEGER PRIMARY KEY,
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  target_date TEXT NOT NULL DEFAULT '',
+  linear_id TEXT UNIQUE,
+  UNIQUE (plan_id, name)
+);
+CREATE TABLE IF NOT EXISTS initiatives (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'planned',
+  owner INTEGER,
+  target_date TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  linear_id TEXT UNIQUE,
+  UNIQUE (org_id, name)
+);
+CREATE TABLE IF NOT EXISTS initiative_plans (
+  initiative_id INTEGER NOT NULL REFERENCES initiatives(id) ON DELETE CASCADE,
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  PRIMARY KEY (initiative_id, plan_id)
+);
+CREATE TABLE IF NOT EXISTS cycles (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  number INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  starts_on TEXT NOT NULL,
+  ends_on TEXT NOT NULL,
+  linear_id TEXT UNIQUE,
+  UNIQUE (project_id, number)
 );
 CREATE TABLE IF NOT EXISTS milestones (
   id INTEGER PRIMARY KEY,
@@ -43,6 +116,9 @@ CREATE TABLE IF NOT EXISTS issues (
   updated_at INTEGER NOT NULL,
   completed_at INTEGER,
   linear_id TEXT UNIQUE,
+  plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+  cycle_id INTEGER REFERENCES cycles(id) ON DELETE SET NULL,
+  plan_milestone_id INTEGER REFERENCES plan_milestones(id) ON DELETE SET NULL,
   UNIQUE (project_id, number)
 );
 CREATE INDEX IF NOT EXISTS issues_by_org ON issues (org_id, updated_at);
@@ -155,6 +231,29 @@ CREATE TABLE IF NOT EXISTS links (
   at INTEGER NOT NULL,
   UNIQUE (issue_id, url)
 );
+CREATE TABLE IF NOT EXISTS customers (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  domain TEXT NOT NULL DEFAULT '',
+  tier TEXT NOT NULL DEFAULT '',
+  revenue INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL DEFAULT 0,
+  owner INTEGER,
+  created_at INTEGER NOT NULL,
+  linear_id TEXT UNIQUE,
+  UNIQUE (org_id, name)
+);
+CREATE TABLE IF NOT EXISTS customer_requests (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+  body TEXT NOT NULL DEFAULT '',
+  author INTEGER,
+  created_at INTEGER NOT NULL,
+  linear_id TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS customer_requests_by_issue ON customer_requests (issue_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS issues_fts USING fts5(title, description, content='issues', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS issues_ai AFTER INSERT ON issues BEGIN
   INSERT INTO issues_fts (rowid, title, description) VALUES (new.id, new.title, new.description);

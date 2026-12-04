@@ -1,14 +1,18 @@
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, params_from_iter, types::Value};
 use shell::now;
 
-use crate::{Changes, OPEN, PRIORITIES, People, STATUSES, query, split_identifier};
+use crate::{Changes, CLOSED, OPEN, PRIORITIES, People, STATUSES, query, split_identifier};
 
 pub const ISSUE_FROM: &str = "FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN milestones m ON m.id = i.milestone_id
-     LEFT JOIN issues pi ON pi.id = i.parent_id LEFT JOIN projects pp ON pp.id = pi.project_id";
+     LEFT JOIN issues pi ON pi.id = i.parent_id LEFT JOIN projects pp ON pp.id = pi.project_id
+     LEFT JOIN plans pl ON pl.id = i.plan_id LEFT JOIN cycles cy ON cy.id = i.cycle_id";
 const ISSUE_COLUMNS: &str = "i.id, i.project_id, p.prefix, i.number, i.title, i.description, i.status, i.priority, i.estimate, i.assignee,
      i.creator, i.parent_id, i.milestone_id, i.due_date, i.error_ref, i.sort, i.created_at, i.updated_at, i.completed_at, p.name,
      coalesce(m.name, ''), coalesce(pp.prefix || '-' || pi.number, ''),
-     coalesce((SELECT group_concat(l.name, ',') FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = i.id), '')";
+     coalesce((SELECT group_concat(l.name, ',') FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = i.id), ''),
+     i.plan_id, i.cycle_id, coalesce(pl.name, ''), cy.number,
+     coalesce((SELECT name FROM plan_milestones WHERE id = i.plan_milestone_id), ''), p.sla, p.estimates,
+     coalesce((SELECT name FROM team_states WHERE project_id = i.project_id AND status = i.status), '')";
 
 #[derive(Clone)]
 pub struct Issue {
@@ -35,11 +39,59 @@ pub struct Issue {
     pub milestone: String,
     pub parent: String,
     pub labels: Vec<String>,
+    pub plan_id: Option<i64>,
+    pub cycle_id: Option<i64>,
+    pub plan: String,
+    pub cycle: Option<i64>,
+    pub plan_milestone: String,
+    pub sla: bool,
+    pub scale: String,
+    pub state: String,
+}
+
+pub const SCALES: [(&str, &[(i64, &str)]); 4] = [
+    ("linear", &[(1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5")]),
+    ("exponential", &[(1, "1"), (2, "2"), (4, "4"), (8, "8"), (16, "16")]),
+    ("fibonacci", &[(1, "1"), (2, "2"), (3, "3"), (5, "5"), (8, "8")]),
+    ("tshirt", &[(1, "XS"), (2, "S"), (3, "M"), (5, "L"), (8, "XL")]),
+];
+
+pub fn scale(name: &str) -> &'static [(i64, &'static str)] {
+    SCALES.iter().find(|(scale, _)| *scale == name).map_or(&[], |(_, points)| points)
+}
+
+pub fn sla_hours(priority: i64) -> Option<i64> {
+    match priority {
+        1 => Some(24),
+        2 => Some(24 * 7),
+        _ => None,
+    }
 }
 
 impl Issue {
     pub fn identifier(&self) -> String {
         format!("{}-{}", self.prefix, self.number)
+    }
+
+    pub fn status_label(&self) -> String {
+        if self.state.is_empty() { crate::ui::status_name(&self.status) } else { self.state.clone() }
+    }
+
+    pub fn estimate_label(&self) -> Option<String> {
+        let points = self.estimate?;
+        Some(
+            scale(&self.scale)
+                .iter()
+                .find(|(n, _)| *n == points)
+                .map_or_else(|| points.to_string(), |(_, label)| (*label).to_owned()),
+        )
+    }
+
+    pub fn sla_due(&self) -> Option<i64> {
+        if !self.sla || CLOSED.contains(&self.status.as_str()) || self.status == "triage" {
+            return None;
+        }
+        Some(self.created_at + sla_hours(self.priority)? * 3600)
     }
 
     pub fn priority_name(&self) -> &'static str {
@@ -86,13 +138,7 @@ fn issue_row(row: &rusqlite::Row) -> Result<Issue> {
         Option<i64>,
         f64,
     )>::try_from(row)?;
-    let labels: String = row.get(22)?;
-    let mut labels: Vec<String> = labels
-        .split(',')
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
-    labels.sort_by_key(|label| label.to_lowercase());
+    let (plan_id, cycle_id, plan, cycle, plan_milestone, sla, scale, state) = placed(row)?;
     Ok(Issue {
         id,
         project_id,
@@ -116,8 +162,32 @@ fn issue_row(row: &rusqlite::Row) -> Result<Issue> {
         project: row.get(19)?,
         milestone: row.get(20)?,
         parent: row.get(21)?,
-        labels,
+        labels: label_list(row.get(22)?),
+        plan_id,
+        cycle_id,
+        plan,
+        cycle,
+        plan_milestone,
+        sla,
+        scale,
+        state,
     })
+}
+
+type Placed = (Option<i64>, Option<i64>, String, Option<i64>, String, bool, String, String);
+
+fn placed(row: &rusqlite::Row) -> Result<Placed> {
+    Ok((row.get(23)?, row.get(24)?, row.get(25)?, row.get(26)?, row.get(27)?, row.get(28)?, row.get(29)?, row.get(30)?))
+}
+
+fn label_list(labels: String) -> Vec<String> {
+    let mut labels: Vec<String> = labels
+        .split(',')
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    labels.sort_by_key(|label| label.to_lowercase());
+    labels
 }
 
 pub fn issues(
@@ -265,6 +335,12 @@ pub fn clean_labels(names: &[String]) -> Result<Vec<String>, Problem> {
             clean.push(name.to_owned());
         }
     }
+    let group = |label: &str| label.split_once('/').map(|(group, _)| group.trim().to_lowercase());
+    for (i, label) in clean.iter().enumerate() {
+        if let Some(name) = group(label).filter(|g| clean[..i].iter().any(|seen| group(seen).as_ref() == Some(g))) {
+            return Err(invalid(format!("pick one label from the {name} group")));
+        }
+    }
     clean.sort_by_key(|label| label.to_lowercase());
     Ok(clean)
 }
@@ -352,7 +428,7 @@ impl Log<'_> {
             )?;
             self.conn.execute(
                 "UPDATE issues SET completed_at = CASE WHEN ?2 THEN coalesce(completed_at, ?3) END WHERE id = ?1",
-                (self.id, !OPEN.contains(&status), now()),
+                (self.id, CLOSED.contains(&status), now()),
             )?;
         }
         Ok(())
@@ -440,7 +516,7 @@ impl Log<'_> {
         }
         let number = next_number(self.conn, new_project)?;
         self.conn.execute(
-            "UPDATE issues SET project_id = ?2, number = ?3, milestone_id = NULL WHERE id = ?1",
+            "UPDATE issues SET project_id = ?2, number = ?3, milestone_id = NULL, cycle_id = NULL WHERE id = ?1",
             (self.id, new_project, number),
         )?;
         self.changes.push(Change {
@@ -587,8 +663,98 @@ impl Log<'_> {
         self.milestone(old, project_id, changes.milestone.as_deref())?;
         self.parent(old, org_id, changes.parent.as_deref())?;
         self.due(old, changes.due_date.as_deref())?;
-        self.labels(old, org_id, changes.labels.as_deref())?;
+        self.placement(old, org_id, project_id, changes)?;
         Ok(assigned)
+    }
+
+    fn placement(&mut self, old: &Issue, org_id: i64, project_id: i64, changes: &Changes) -> Result<(), Problem> {
+        self.labels(old, org_id, changes.labels.as_deref())?;
+        self.plan(old, org_id, changes.plan.as_deref())?;
+        self.plan_milestone(old, changes.plan_milestone.as_deref())?;
+        self.cycle(old, project_id, changes.cycle.as_deref())
+    }
+
+    fn plan(&mut self, old: &Issue, org_id: i64, name: Option<&str>) -> Result<(), Problem> {
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let value: Option<(i64, String)> = match name.trim() {
+            "" | "none" => None,
+            name => Some(
+                self.conn
+                    .query_row(
+                        "SELECT id, name FROM plans WHERE org_id = ?1 AND (name = ?2 COLLATE NOCASE OR id = ?2)",
+                        (org_id, name),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| invalid(format!("no project {name}")))?,
+            ),
+        };
+        let (plan_id, new) = value.map_or((None, String::new()), |(id, name)| (Some(id), name));
+        Ok(self.set("plan_id", plan_id, "project", old.plan.clone(), new)?)
+    }
+
+    fn plan_milestone(&mut self, old: &Issue, name: Option<&str>) -> Result<(), Problem> {
+        let kept: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT m.id, m.name FROM issues i JOIN plan_milestones m ON m.id = i.plan_milestone_id AND m.plan_id = i.plan_id WHERE i.id = ?1",
+                [self.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let value = match name.map(str::trim) {
+            None => kept,
+            Some("" | "none") => None,
+            Some(name) => Some(
+                self.conn
+                    .query_row(
+                        "SELECT m.id, m.name FROM plan_milestones m JOIN issues i ON i.plan_id = m.plan_id WHERE i.id = ?1 AND m.name = ?2 COLLATE NOCASE",
+                        (self.id, name),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| invalid(format!("the issue's project has no milestone {name}")))?,
+            ),
+        };
+        let (id, new) = value.map_or((None, String::new()), |(id, name)| (Some(id), name));
+        Ok(self.set("plan_milestone_id", id, "project milestone", old.plan_milestone.clone(), new)?)
+    }
+
+    fn cycle(&mut self, old: &Issue, project_id: i64, cycle: Option<&str>) -> Result<(), Problem> {
+        let Some(cycle) = cycle else {
+            return Ok(());
+        };
+        let found = |sql: &str, value: &str| -> Result<Option<(i64, i64)>> {
+            self.conn
+                .query_row(sql, (project_id, value), |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        };
+        let value = match cycle.trim().to_lowercase().as_str() {
+            "" | "none" => None,
+            "current" => Some(found(
+                "SELECT id, number FROM cycles WHERE project_id = ?1 AND starts_on <= ?2 AND ends_on > ?2",
+                &crate::cycles::today(),
+            )?
+            .ok_or_else(|| invalid("the team has no current cycle"))?),
+            number => Some(
+                found("SELECT id, number FROM cycles WHERE project_id = ?1 AND number = ?2", number)?
+                    .ok_or_else(|| invalid(format!("the team has no cycle {number}")))?,
+            ),
+        };
+        let current = if project_id == old.project_id { old.cycle } else { None };
+        let shown = |n: Option<i64>| n.map(|n| n.to_string()).unwrap_or_default();
+        let (cycle_id, number) = value.map_or((None, None), |(id, n)| (Some(id), Some(n)));
+        self.conn.execute("UPDATE issues SET cycle_id = ?2 WHERE id = ?1", (self.id, cycle_id))?;
+        if current != number {
+            self.changes.push(Change {
+                field: "cycle",
+                old: shown(current),
+                new: shown(number),
+            });
+        }
+        Ok(())
     }
 
     fn record(&self, actor: Option<i64>, created: bool) -> Result<()> {
@@ -1158,6 +1324,50 @@ pub fn save_document(
     }
 }
 
+pub fn team_states(conn: &Connection, project_id: i64) -> Result<Vec<(&'static str, String)>> {
+    STATUSES
+        .iter()
+        .map(|status| {
+            let name: Option<String> = conn
+                .query_row("SELECT name FROM team_states WHERE project_id = ?1 AND status = ?2", (project_id, status), |row| row.get(0))
+                .optional()?;
+            Ok((*status, name.unwrap_or_else(|| crate::ui::status_name(status))))
+        })
+        .collect()
+}
+
+pub fn team_settings(conn: &Connection, project_id: i64) -> Result<(String, bool)> {
+    conn.query_row("SELECT estimates, sla FROM projects WHERE id = ?1", [project_id], |row| Ok((row.get(0)?, row.get(1)?)))
+}
+
+pub fn save_team_settings(
+    conn: &Connection,
+    project_id: i64,
+    estimates: &str,
+    sla: bool,
+    names: &[(String, String)],
+) -> Result<(), Problem> {
+    if !estimates.is_empty() && scale(estimates).is_empty() {
+        return Err(invalid("estimates are linear, exponential, fibonacci or tshirt"));
+    }
+    conn.execute("UPDATE projects SET estimates = ?2, sla = ?3 WHERE id = ?1", (project_id, estimates, sla))?;
+    for (status, name) in names {
+        let name = name.trim();
+        if !STATUSES.contains(&status.as_str()) || name.chars().count() > 40 {
+            return Err(invalid("a status name is up to 40 characters"));
+        }
+        if name.is_empty() || *name == crate::ui::status_name(status) {
+            conn.execute("DELETE FROM team_states WHERE project_id = ?1 AND status = ?2", (project_id, status))?;
+        } else {
+            conn.execute(
+                "INSERT INTO team_states (project_id, status, name) VALUES (?1, ?2, ?3) ON CONFLICT DO UPDATE SET name = excluded.name",
+                (project_id, status, name),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub struct Label {
     pub name: String,
     pub color: String,
@@ -1305,6 +1515,23 @@ mod tests {
 
     fn changes(json: serde_json::Value) -> Changes {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn grouped_labels_are_exclusive_and_settings_store_only_renames() {
+        let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(clean_labels(&names(&["Type/Bug", "ui", "Area/Web"])).ok(), Some(names(&["Area/Web", "Type/Bug", "ui"])));
+        assert!(clean_labels(&names(&["Type/Bug", "type/Feature"])).is_err());
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'ENG', 'Eng', 0)", []).unwrap();
+        let renames = [("todo".to_owned(), "Ready".to_owned()), ("done".to_owned(), crate::ui::status_name("done"))];
+        assert!(save_team_settings(&conn, 1, "fibonacci", true, &renames).is_ok());
+        assert!(save_team_settings(&conn, 1, "nope", false, &[]).is_err());
+        let stored: i64 = conn.query_row("SELECT count(*) FROM team_states", [], |row| row.get(0)).unwrap();
+        assert_eq!(stored, 1);
+        assert_eq!(team_settings(&conn, 1).unwrap(), ("fibonacci".to_owned(), true));
     }
 
     #[test]

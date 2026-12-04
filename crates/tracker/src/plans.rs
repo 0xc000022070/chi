@@ -1,0 +1,286 @@
+use rusqlite::{Connection, OptionalExtension, Result};
+use serde::Deserialize;
+use shell::now;
+
+use crate::store::{Problem, valid_date};
+
+pub const STATUSES: [&str; 6] = [
+    "backlog",
+    "planned",
+    "in_progress",
+    "paused",
+    "completed",
+    "canceled",
+];
+pub const HEALTH: [&str; 3] = ["on_track", "at_risk", "off_track"];
+
+pub struct Plan {
+    pub id: i64,
+    pub name: String,
+    pub summary: String,
+    pub description: String,
+    pub status: String,
+    pub priority: i64,
+    pub health: String,
+    pub lead: Option<i64>,
+    pub team: String,
+    pub start_date: String,
+    pub target_date: String,
+    pub total: i64,
+    pub started: i64,
+    pub done: i64,
+}
+
+impl Plan {
+    pub fn progress(&self) -> i64 {
+        if self.total == 0 {
+            0
+        } else {
+            (self.done * 100 + self.started * 25) / self.total
+        }
+    }
+}
+
+pub struct Update {
+    pub author: Option<i64>,
+    pub health: String,
+    pub body: String,
+    pub created_at: i64,
+}
+
+#[derive(Deserialize, Default)]
+pub struct PlanFields {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub priority: String,
+    #[serde(default)]
+    pub lead: String,
+    #[serde(default)]
+    pub team: String,
+    #[serde(default)]
+    pub start_date: String,
+    #[serde(default)]
+    pub target_date: String,
+}
+
+const SELECT: &str = "SELECT pl.id, pl.name, pl.summary, pl.description, pl.status, pl.priority, pl.health, pl.lead,
+   coalesce(t.prefix, ''), pl.start_date, pl.target_date,
+   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.status NOT IN ('cancelled', 'duplicate')),
+   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.status IN ('in_progress', 'in_review')),
+   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.status = 'done')
+ FROM plans pl LEFT JOIN projects t ON t.id = pl.team_id";
+
+fn row(row: &rusqlite::Row) -> Result<Plan> {
+    Ok(Plan {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        summary: row.get(2)?,
+        description: row.get(3)?,
+        status: row.get(4)?,
+        priority: row.get(5)?,
+        health: row.get(6)?,
+        lead: row.get(7)?,
+        team: row.get(8)?,
+        start_date: row.get(9)?,
+        target_date: row.get(10)?,
+        total: row.get(11)?,
+        started: row.get(12)?,
+        done: row.get(13)?,
+    })
+}
+
+pub fn plans(conn: &Connection, org_id: i64) -> Result<Vec<Plan>> {
+    conn.prepare(&format!(
+        "{SELECT} WHERE pl.org_id = ?1 ORDER BY pl.status IN ('completed', 'canceled'), pl.priority = 0, pl.priority, pl.name"
+    ))?
+    .query_map([org_id], row)?
+    .collect()
+}
+
+pub fn plan(conn: &Connection, org_id: i64, id: i64) -> Result<Option<Plan>> {
+    conn.query_row(&format!("{SELECT} WHERE pl.org_id = ?1 AND pl.id = ?2"), (org_id, id), row)
+        .optional()
+}
+
+pub fn save(
+    conn: &Connection,
+    org_id: i64,
+    id: Option<i64>,
+    fields: &PlanFields,
+    lead: Option<i64>,
+) -> Result<i64, Problem> {
+    let (name, status) = checked(fields)?;
+    let priority = crate::query::priority(&fields.priority).unwrap_or(0);
+    let team: Option<i64> = match fields.team.trim() {
+        "" => None,
+        key => Some(
+            crate::store::project_by_key(conn, org_id, key)?
+                .ok_or_else(|| Problem::Invalid(format!("no team {key}")))?
+                .0,
+        ),
+    };
+    let taken: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM plans WHERE org_id = ?1 AND name = ?2 COLLATE NOCASE",
+            (org_id, name),
+            |row| row.get(0),
+        )
+        .optional()?;
+    if taken.is_some_and(|taken| Some(taken) != id) {
+        return Err(Problem::Invalid(format!("a project called {name} exists")));
+    }
+    let at = now();
+    let values = (
+        org_id,
+        name,
+        fields.summary.trim(),
+        &fields.description,
+        status,
+        priority,
+        lead,
+        team,
+        &fields.start_date,
+        &fields.target_date,
+        at,
+    );
+    match id {
+        Some(id) => {
+            conn.execute(
+                "UPDATE plans SET name = ?2, summary = ?3, description = ?4, status = ?5, priority = ?6, lead = ?7, team_id = ?8,
+                 start_date = ?9, target_date = ?10, updated_at = ?11 WHERE org_id = ?1 AND id = ?12",
+                rusqlite::params![
+                    values.0, values.1, values.2, values.3, values.4, values.5, values.6, values.7, values.8,
+                    values.9, values.10, id
+                ],
+            )?;
+            Ok(id)
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO plans (org_id, name, summary, description, status, priority, lead, team_id, start_date, target_date, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                values,
+            )?;
+            Ok(conn.last_insert_rowid())
+        }
+    }
+}
+
+fn checked(fields: &PlanFields) -> Result<(&str, &str), Problem> {
+    let name = fields.name.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(Problem::Invalid("a project needs a name, up to 200 characters".to_owned()));
+    }
+    let status = match fields.status.as_str() {
+        "" => "planned",
+        status if STATUSES.contains(&status) => status,
+        _ => return Err(Problem::Invalid(format!("status is one of {}", STATUSES.join(", ")))),
+    };
+    for date in [&fields.start_date, &fields.target_date] {
+        if !date.is_empty() && !valid_date(date) {
+            return Err(Problem::Invalid("dates look like 2026-12-31".to_owned()));
+        }
+    }
+    Ok((name, status))
+}
+
+pub struct Milestone {
+    pub id: i64,
+    pub name: String,
+    pub target_date: String,
+    pub total: i64,
+    pub done: i64,
+}
+
+pub fn milestones(conn: &Connection, plan_id: i64) -> Result<Vec<Milestone>> {
+    conn.prepare(
+        "SELECT m.id, m.name, m.target_date,
+           (SELECT count(*) FROM issues x WHERE x.plan_milestone_id = m.id AND x.status NOT IN ('cancelled', 'duplicate')),
+           (SELECT count(*) FROM issues x WHERE x.plan_milestone_id = m.id AND x.status = 'done')
+         FROM plan_milestones m WHERE m.plan_id = ?1 ORDER BY m.target_date = '', m.target_date, m.id",
+    )?
+    .query_map([plan_id], |row| {
+        Ok(Milestone { id: row.get(0)?, name: row.get(1)?, target_date: row.get(2)?, total: row.get(3)?, done: row.get(4)? })
+    })?
+    .collect()
+}
+
+pub fn change_milestone(
+    conn: &Connection,
+    org_id: i64,
+    plan_id: i64,
+    name: &str,
+    target_date: &str,
+    delete: Option<i64>,
+) -> Result<(), Problem> {
+    let ours: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM plans WHERE id = ?1 AND org_id = ?2)", (plan_id, org_id), |row| row.get(0))?;
+    if !ours {
+        return Err(Problem::Invalid("no such project".to_owned()));
+    }
+    if let Some(id) = delete {
+        conn.execute("DELETE FROM plan_milestones WHERE id = ?1 AND plan_id = ?2", (id, plan_id))?;
+        return Ok(());
+    }
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(Problem::Invalid("a milestone needs a name, up to 100 characters".to_owned()));
+    }
+    if !target_date.is_empty() && !valid_date(target_date) {
+        return Err(Problem::Invalid("dates look like 2026-12-31".to_owned()));
+    }
+    conn.execute(
+        "INSERT INTO plan_milestones (plan_id, name, target_date) VALUES (?1, ?2, ?3)
+         ON CONFLICT (plan_id, name) DO UPDATE SET target_date = excluded.target_date",
+        (plan_id, name, target_date),
+    )?;
+    Ok(())
+}
+
+pub fn updates(conn: &Connection, plan_id: i64) -> Result<Vec<Update>> {
+    conn.prepare("SELECT author, health, body, created_at FROM plan_updates WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC")?
+        .query_map([plan_id], |row| {
+            Ok(Update {
+                author: row.get(0)?,
+                health: row.get(1)?,
+                body: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?
+        .collect()
+}
+
+pub fn post_update(
+    conn: &Connection,
+    org_id: i64,
+    plan_id: i64,
+    author: i64,
+    health: &str,
+    body: &str,
+) -> Result<(), Problem> {
+    if !HEALTH.contains(&health) {
+        return Err(Problem::Invalid(format!("health is one of {}", HEALTH.join(", "))));
+    }
+    if body.trim().is_empty() {
+        return Err(Problem::Invalid("write what changed".to_owned()));
+    }
+    let at = now();
+    if conn.execute(
+        "UPDATE plans SET health = ?3, updated_at = ?4 WHERE org_id = ?1 AND id = ?2",
+        (org_id, plan_id, health, at),
+    )? == 0
+    {
+        return Err(Problem::Invalid("no such project".to_owned()));
+    }
+    conn.execute(
+        "INSERT INTO plan_updates (plan_id, author, health, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        (plan_id, author, health, body.trim(), at),
+    )?;
+    Ok(())
+}

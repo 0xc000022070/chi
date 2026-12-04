@@ -71,7 +71,7 @@ async fn projects(
         &ctx,
         "projects",
         html! {
-            h1 { "Projects" }
+            h1 { "Teams" }
             div data-live="issues" {
                 @if projects.is_empty() { p.dim { "No projects yet. A project owns its issues and their prefix." } }
                 @for p in &projects {
