@@ -48,6 +48,7 @@ pub fn routes() -> Router<Tracker> {
         .route("/issues/{key}/subscribe", post(toggle))
         .route("/issues/{key}/archive", post(toggle))
         .route("/issues/{key}/repeat", post(repeat))
+        .route("/issues/{key}/remind", post(remind))
         .route("/files/{id}", get(file))
 }
 
@@ -453,6 +454,12 @@ fn toggles(base: &str, detail: &Detail, can: bool) -> Markup {
         form method="post" action={ (base) "/subscribe" } {
             @if detail.subscribed { button name="on" value="0" data-key="S" { "unsubscribe" } } @else { button name="on" value="1" data-key="S" { "subscribe" } }
         }
+        form method="post" action={ (base) "/remind" } {
+            "remind me "
+            button name="after" value="3600" data-key="H" { "in 1 hour" }
+            button name="after" value="86400" { "tomorrow" }
+            button name="after" value="604800" { "next week" }
+        }
         @if can {
             form.auto method="post" action={ (base) "/repeat" } {
                 label { "repeat " select name="repeat" {
@@ -697,6 +704,7 @@ async fn issue(
                     aside {
                         (properties(&issue, &detail, &who, can, &ctx.email))
                         (toggles(&base, &detail, can))
+                        button type="button" data-key="mod+." value=(key) onclick="navigator.clipboard.writeText(this.value).then(()=>this.textContent='copied')" { "copy ID" }
                         button type="button" data-key="mod+>" value=(issue.branch()) onclick="navigator.clipboard.writeText(this.value).then(()=>this.textContent='copied')" { "copy git branch" }
                         button type="button" data-key="mod+<" onclick="navigator.clipboard.writeText(location.origin+location.pathname).then(()=>this.textContent='copied')" { "copy link" }
                         p.dim { "updated " (ago(issue.updated_at)) @if let Some(at) = issue.completed_at { br; "closed " (ago(at)) } }
@@ -930,6 +938,23 @@ async fn repeat(
 ) -> Result<Redirect, Failure> {
     let issue = tracker.issue(&ctx, &key).await?;
     tracker.set_repeat(&ctx, &issue, form.repeat).await?;
+    Ok(Redirect::to(&ctx.href(&format!("/issues/{key}"))))
+}
+
+#[derive(Deserialize)]
+struct Remind {
+    after: i64,
+}
+
+async fn remind(
+    State(tracker): State<Tracker>,
+    Extension(ctx): Extension<Ctx>,
+    Path(key): Path<String>,
+    Form(form): Form<Remind>,
+) -> Result<Redirect, Failure> {
+    let issue = tracker.issue(&ctx, &key).await?;
+    let (org_id, user, issue_id, after) = (ctx.org_id, ctx.user_id, issue.id, form.after.clamp(60, 90 * 86400));
+    tracker.db.call(move |conn| store::remind(conn, org_id, user, issue_id, after)).await?;
     Ok(Redirect::to(&ctx.href(&format!("/issues/{key}"))))
 }
 

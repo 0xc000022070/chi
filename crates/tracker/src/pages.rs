@@ -25,6 +25,7 @@ pub fn routes() -> Router<Tracker> {
         .route("/docs/{id}", get(doc).post(update_doc))
         .route("/inbox", get(inbox))
         .route("/inbox/read", post(read))
+        .route("/inbox/settings", post(notice_settings))
         .route("/labels", get(labels).post(save_label))
         .route("/templates", get(templates).post(save_template))
         .route("/views", get(views).post(save_view))
@@ -496,9 +497,9 @@ async fn inbox(
     Query(query): Query<InboxQuery>,
 ) -> Result<Html<String>, Failure> {
     let (org_id, user, unread) = (ctx.org_id, ctx.user_id, query.all.is_none());
-    let items = tracker
+    let (items, muted) = tracker
         .db
-        .call(move |conn| store::notifications(conn, org_id, user, unread, 200))
+        .call(move |conn| Ok((store::notifications(conn, org_id, user, unread, 200)?, store::muted(conn, org_id, user)?)))
         .await?;
     let who = tracker.people(org_id).await?;
     Ok(org_page(
@@ -508,6 +509,16 @@ async fn inbox(
             div.tabs data-live="issues inbox" {
                 a href="inbox" aria-current=[unread.then_some("page")] { "unread" }
                 a href="inbox?all=1" aria-current=[(!unread).then_some("page")] { "all" }
+            }
+            details {
+                summary.dim { "Notification settings" }
+                form method="post" action="inbox/settings" {
+                    @for (kind, name) in store::NOTICES {
+                        label { input type="checkbox" name=(kind) value="1" checked[!muted.iter().any(|m| m == kind)]; " " (name) }
+                        br;
+                    }
+                    button { "save" }
+                }
             }
             @if items.is_empty() { p.dim { "Nothing new." } }
             @else { form method="post" action="inbox/read" { button { "mark all read" } } }
@@ -531,6 +542,17 @@ async fn inbox(
             }
         },
     ))
+}
+
+async fn notice_settings(
+    State(tracker): State<Tracker>,
+    Extension(ctx): Extension<Ctx>,
+    Form(on): Form<std::collections::HashMap<String, String>>,
+) -> Result<Redirect, Failure> {
+    let (org_id, user) = (ctx.org_id, ctx.user_id);
+    let on: Vec<String> = on.into_keys().collect();
+    tracker.db.call(move |conn| store::atomic(conn, |tx| Ok(store::mute(tx, org_id, user, &on)?))).await?.map_err(|m| Failure::bad_request(&m))?;
+    Ok(Redirect::to(&ctx.href("/inbox")))
 }
 
 #[derive(Deserialize)]
@@ -566,7 +588,10 @@ async fn labels(
         "labels",
         html! {
             h1 { "Labels" }
-            @for label in &labels {
+            @for (i, label) in labels.iter().enumerate() {
+                @if let Some((group, _)) = label.name.split_once('/') {
+                    @if labels[..i].last().and_then(|prev| prev.name.split_once('/')).is_none_or(|(prev, _)| !prev.eq_ignore_ascii_case(group)) { h2 { (group) } }
+                }
                 div.frame {
                     span style={ "color:" (label.color) } { "●" } " "
                     a href={ "issues?q=" (url_encode(&format!("label:\"{}\" is:open", label.name))) } { (label.name) }

@@ -852,14 +852,42 @@ pub fn notify(
     issue_id: i64,
     actor: Option<i64>,
     text: &str,
+    kind: &str,
 ) -> Result<()> {
     for user in users {
         conn.execute(
-            "INSERT INTO notifications (org_id, user_id, issue_id, actor, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            (org_id, user, issue_id, actor, text, now()),
+            "INSERT INTO notifications (org_id, user_id, issue_id, actor, text, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM muted WHERE org_id = ?1 AND user_id = ?2 AND kind = ?7)",
+            (org_id, user, issue_id, actor, text, now(), kind),
         )?;
     }
     Ok(())
+}
+
+pub const NOTICES: [(&str, &str); 4] = [
+    ("assigned", "Issues assigned to me"),
+    ("mentioned", "Mentions"),
+    ("commented", "Comments on issues I subscribe to"),
+    ("updated", "Changes to issues I subscribe to"),
+];
+
+pub fn muted(conn: &Connection, org_id: i64, user: i64) -> Result<Vec<String>> {
+    conn.prepare("SELECT kind FROM muted WHERE org_id = ?1 AND user_id = ?2")?.query_map((org_id, user), |row| row.get(0))?.collect()
+}
+
+pub fn mute(conn: &Connection, org_id: i64, user: i64, on: &[String]) -> Result<()> {
+    conn.execute("DELETE FROM muted WHERE org_id = ?1 AND user_id = ?2", (org_id, user))?;
+    for (kind, _) in NOTICES.iter().filter(|(kind, _)| !on.iter().any(|k| k == kind)) {
+        conn.execute("INSERT INTO muted (org_id, user_id, kind) VALUES (?1, ?2, ?3)", (org_id, user, kind))?;
+    }
+    Ok(())
+}
+
+pub fn remind(conn: &Connection, org_id: i64, user: i64, issue_id: i64, after: i64) -> Result<usize> {
+    conn.execute(
+        "INSERT INTO notifications (org_id, user_id, issue_id, text, created_at, snoozed_until) VALUES (?1, ?2, ?3, 'reminder', ?4, ?4 + ?5)",
+        (org_id, user, issue_id, now(), after),
+    )
 }
 
 pub struct Comment {
@@ -1570,6 +1598,20 @@ mod tests {
 
     fn changes(json: serde_json::Value) -> Changes {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn muted_kinds_skip_notifications() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute_batch("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'ENG', 'Eng', 0); INSERT INTO issues (org_id, project_id, number, title, created_at, updated_at) VALUES (1, 1, 1, 'a', 0, 0);").unwrap();
+        mute(&conn, 1, 7, &["assigned".to_owned()]).unwrap();
+        assert_eq!(muted(&conn, 1, 7).unwrap().len(), 3);
+        notify(&conn, 1, &[7, 8], 1, None, "a", "commented").unwrap();
+        notify(&conn, 1, &[7], 1, None, "b", "assigned").unwrap();
+        let sent: Vec<(i64, String)> = conn.prepare("SELECT user_id, text FROM notifications ORDER BY id").unwrap().query_map([], |r| r.try_into()).unwrap().map(Result::unwrap).collect();
+        assert_eq!(sent, [(8, "a".to_owned()), (7, "b".to_owned())]);
     }
 
     #[test]

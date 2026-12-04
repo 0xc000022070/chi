@@ -34,6 +34,7 @@ pub fn routes() -> Router<Tracker> {
         .route("/plans/{id}", get(plan).post(save_plan))
         .route("/plans/{id}/updates", post(post_update))
         .route("/plans/{id}/milestones", post(change_milestone))
+        .route("/plans/{id}/dependencies", post(depend))
 }
 
 const STATUS_COLORS: [(&str, &str); 8] = [
@@ -847,10 +848,10 @@ async fn plan(
     Query(display): Query<Display>,
 ) -> Result<Html<String>, Failure> {
     let org_id = ctx.org_id;
-    let (plan, updates, teams, milestones) = tracker
+    let (plan, updates, teams, milestones, dependencies) = tracker
         .db
         .call(move |conn| {
-            Ok((plans::plan(conn, org_id, id)?, plans::updates(conn, id)?, store::projects(conn, org_id)?, plans::milestones(conn, id)?))
+            Ok((plans::plan(conn, org_id, id)?, plans::updates(conn, id)?, store::projects(conn, org_id)?, plans::milestones(conn, id)?, plans::dependencies(conn, id)?))
         })
         .await?;
     let plan = plan.ok_or_else(Failure::not_found)?;
@@ -911,6 +912,29 @@ async fn plan(
                                 input name="name" required placeholder="Milestone name" aria-label="milestone name";
                                 input type="date" name="target_date" aria-label="target date";
                                 button { "Add" }
+                            }
+                        }
+                    }
+                    h3 { "Dependencies" }
+                    @for d in &dependencies {
+                        div.milestone {
+                            span { span.dim { @if d.blocks { "blocks " } @else { "blocked by " } } a href={ "plans/" (d.id) } { (d.name) } @if !d.blocks && d.open { " " span.chip { "open" } } }
+                            @if can {
+                                form.inline method="post" action={ (base) "/dependencies" } {
+                                    input type="hidden" name="other" value=(d.id);
+                                    input type="hidden" name="blocks" value=(d.blocks);
+                                    button.link name="on" value="false" aria-label={ "remove " (d.name) } { "×" }
+                                }
+                            }
+                        }
+                    }
+                    @if can {
+                        details.add {
+                            summary { "Add dependency" }
+                            form method="post" action={ (base) "/dependencies" } {
+                                select name="blocks" aria-label="kind" { option value="false" { "blocked by" } option value="true" { "blocks" } }
+                                select name="other" aria-label="project" { @for p in all.iter().filter(|p| p.id != id) { option value=(p.id) { (p.name) } } }
+                                button name="on" value="true" { "Add" }
                             }
                         }
                     }
@@ -977,6 +1001,30 @@ async fn change_milestone(
     tracker
         .db
         .call(move |conn| store::atomic(conn, |tx| plans::change_milestone(tx, org_id, id, &form.name, &form.target_date, form.delete)))
+        .await?
+        .map_err(|message| Failure::bad_request(&message))?;
+    tracker.shell.publish(org_id, "issues");
+    Ok(Redirect::to(&ctx.href(&format!("/plans/{id}"))))
+}
+
+#[derive(Deserialize)]
+struct DependForm {
+    other: i64,
+    blocks: bool,
+    on: bool,
+}
+
+async fn depend(
+    State(tracker): State<Tracker>,
+    Extension(ctx): Extension<Ctx>,
+    Path(id): Path<i64>,
+    Form(form): Form<DependForm>,
+) -> Result<Redirect, Failure> {
+    ctx.require(Role::Maintainer)?;
+    let org_id = ctx.org_id;
+    tracker
+        .db
+        .call(move |conn| store::atomic(conn, |tx| plans::depend(tx, org_id, id, form.other, form.blocks, form.on)))
         .await?
         .map_err(|message| Failure::bad_request(&message))?;
     tracker.shell.publish(org_id, "issues");

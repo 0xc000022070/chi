@@ -197,6 +197,7 @@ fn notify_saved(
         issue_id,
         actor,
         &format!("assigned you {title}"),
+        "assigned",
     )?;
     let mentioned: Vec<i64> = mentioned
         .into_iter()
@@ -209,6 +210,7 @@ fn notify_saved(
         issue_id,
         actor,
         &format!("mentioned you in {title}"),
+        "mentioned",
     )?;
     Ok((watchers, assigned, mentioned))
 }
@@ -233,6 +235,7 @@ fn notify_comment(
         issue_id,
         author,
         &format!("mentioned you in {key}"),
+        "mentioned",
     )?;
     store::notify(
         tx,
@@ -241,6 +244,7 @@ fn notify_comment(
         issue_id,
         author,
         &format!("commented on {key}"),
+        "commented",
     )
 }
 
@@ -558,7 +562,7 @@ impl Tracker {
                 .collect();
             let text = format!("{summary} on {key}");
             self.db
-                .call(move |conn| store::notify(conn, org_id, &rest, issue_id, actor, &text))
+                .call(move |conn| store::notify(conn, org_id, &rest, issue_id, actor, &text, "updated"))
                 .await?;
         }
         if let Some(agent) = who

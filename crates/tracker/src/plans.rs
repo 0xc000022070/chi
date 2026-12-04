@@ -243,6 +243,45 @@ pub fn change_milestone(
     Ok(())
 }
 
+pub struct Dependency {
+    pub id: i64,
+    pub name: String,
+    pub blocks: bool,
+    pub open: bool,
+}
+
+pub fn dependencies(conn: &Connection, plan_id: i64) -> Result<Vec<Dependency>> {
+    conn.prepare(
+        "SELECT p.id, p.name, b.plan_id = ?1, p.status NOT IN ('completed', 'canceled') FROM plan_blocks b
+         JOIN plans p ON p.id = CASE WHEN b.plan_id = ?1 THEN b.blocked_id ELSE b.plan_id END
+         WHERE ?1 IN (b.plan_id, b.blocked_id) ORDER BY b.plan_id = ?1, p.name",
+    )?
+    .query_map([plan_id], |row| Ok(Dependency { id: row.get(0)?, name: row.get(1)?, blocks: row.get(2)?, open: row.get(3)? }))?
+    .collect()
+}
+
+pub fn depend(conn: &Connection, org_id: i64, plan_id: i64, other: i64, blocks: bool, on: bool) -> Result<(), Problem> {
+    let (blocker, blocked) = if blocks { (plan_id, other) } else { (other, plan_id) };
+    if !on {
+        conn.execute("DELETE FROM plan_blocks WHERE plan_id = ?1 AND blocked_id = ?2", (blocker, blocked))?;
+        return Ok(());
+    }
+    let ours: i64 = conn.query_row("SELECT count(*) FROM plans WHERE org_id = ?1 AND id IN (?2, ?3)", (org_id, plan_id, other), |row| row.get(0))?;
+    if ours != 2 {
+        return Err(Problem::Invalid("pick another project of this workspace".to_owned()));
+    }
+    let cycle: bool = conn.query_row(
+        "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT b.plan_id FROM plan_blocks b JOIN up ON b.blocked_id = up.id) SELECT EXISTS (SELECT 1 FROM up WHERE id = ?2)",
+        (blocker, blocked),
+        |row| row.get(0),
+    )?;
+    if cycle {
+        return Err(Problem::Invalid("that would make the projects block each other".to_owned()));
+    }
+    conn.execute("INSERT OR IGNORE INTO plan_blocks (plan_id, blocked_id) VALUES (?1, ?2)", (blocker, blocked))?;
+    Ok(())
+}
+
 pub fn updates(conn: &Connection, plan_id: i64) -> Result<Vec<Update>> {
     conn.prepare("SELECT author, health, body, created_at FROM plan_updates WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC")?
         .query_map([plan_id], |row| {
@@ -283,4 +322,26 @@ pub fn post_update(
         (plan_id, author, health, body.trim(), at),
     )?;
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependencies_refuse_cycles_and_other_workspaces() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute_batch("INSERT INTO plans (id, org_id, name, created_at, updated_at) VALUES (1, 1, 'a', 0, 0), (2, 1, 'b', 0, 0), (3, 1, 'c', 0, 0), (4, 2, 'x', 0, 0);").unwrap();
+        assert!(depend(&conn, 1, 1, 2, true, true).is_ok());
+        assert!(depend(&conn, 1, 3, 2, false, true).is_ok());
+        assert!(depend(&conn, 1, 3, 1, true, true).is_err());
+        assert!(depend(&conn, 1, 1, 1, true, true).is_err());
+        assert!(depend(&conn, 1, 1, 4, true, true).is_err());
+        let names = |id| dependencies(&conn, id).unwrap().into_iter().map(|d| (d.name, d.blocks)).collect::<Vec<_>>();
+        assert_eq!(names(2), [("a".to_owned(), false), ("c".to_owned(), true)]);
+        assert!(depend(&conn, 1, 2, 1, false, false).is_ok());
+        assert_eq!(names(1), []);
+    }
 }

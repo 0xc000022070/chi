@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS plan_updates (
   created_at INTEGER NOT NULL,
   linear_id TEXT UNIQUE
 );
+CREATE TABLE IF NOT EXISTS plan_blocks (
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  blocked_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  PRIMARY KEY (plan_id, blocked_id)
+);
 CREATE TABLE IF NOT EXISTS plan_milestones (
   id INTEGER PRIMARY KEY,
   plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
@@ -226,6 +231,12 @@ CREATE TABLE IF NOT EXISTS notifications (
   read_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS notifications_by_user ON notifications (user_id, org_id, id);
+CREATE TABLE IF NOT EXISTS muted (
+  org_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  PRIMARY KEY (org_id, user_id, kind)
+);
 CREATE TABLE IF NOT EXISTS subscriptions (
   issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL,

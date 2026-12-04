@@ -13,7 +13,7 @@ const ISSUES: &str =
     "query($after: String) { issues(first: 100, after: $after, includeArchived: true) { nodes {
   id number title description priority estimate dueDate createdAt updatedAt completedAt canceledAt
   team { id } state { name type } assignee { email } creator { email } parent { id }
-  project { id name } projectMilestone { id } cycle { id number name startsAt endsAt } labels { nodes { name color } } }
+  project { id name } projectMilestone { id } cycle { id number name startsAt endsAt } labels { nodes { name color parent { name } } } }
   pageInfo { hasNextPage endCursor } } }";
 const MILESTONE: &str = "id name targetDate";
 const UPDATE: &str = "id body health createdAt user { email }";
@@ -320,8 +320,12 @@ fn free_number(tx: &Transaction, project_id: i64, wanted: i64) -> rusqlite::Resu
 fn set_labels(tx: &Transaction, org_id: i64, id: i64, issue: &Value) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM issue_labels WHERE issue_id = ?1", [id])?;
     for label in issue["labels"]["nodes"].as_array().into_iter().flatten() {
+        let name = match label["parent"]["name"].as_str() {
+            Some(group) => format!("{group}/{}", text(&label["name"])),
+            None => text(&label["name"]).to_owned(),
+        };
         let (name, color) = (
-            text(&label["name"]),
+            name.as_str(),
             label["color"]
                 .as_str()
                 .filter(|c| crate::store::valid_color(c))
@@ -918,7 +922,7 @@ mod tests {
             json!({ "id": "i1", "number": 7, "title": title, "team": { "id": "t" }, "state": { "type": "started", "name": "In Review" },
                     "assignee": { "email": "ANA@x.y" }, "createdAt": "2026-01-01T00:00:00.000Z", "project": { "id": "p", "name": "Launch" }, "projectMilestone": { "id": "m" },
                     "cycle": { "id": "c", "number": 3, "name": "", "startsAt": "2026-01-05T00:00:00.000Z", "endsAt": "2026-01-19T00:00:00.000Z" },
-                    "labels": { "nodes": [{ "name": "bug", "color": "#ff0000" }] } })
+                    "labels": { "nodes": [{ "name": "bug", "color": "#ff0000", "parent": { "name": "Type" } }] } })
         };
         let plans = [json!({ "id": "p", "name": "Launch", "state": "started", "health": "offTrack", "lead": { "email": "ana@x.y" },
             "projectMilestones": { "nodes": [{ "id": "m", "name": "Beta", "targetDate": "2026-02-01" }] },
@@ -938,6 +942,7 @@ mod tests {
             .query_row("SELECT title, number, status, assignee, (SELECT next_number FROM projects) FROM issues", [], |r| r.try_into())
             .unwrap();
         assert_eq!(row, ("second".to_owned(), 7, "in_review".to_owned(), 5, 8));
+        assert_eq!(conn.query_row("SELECT name FROM labels", [], |r| r.get::<_, String>(0)).unwrap(), "Type/bug");
         let customer: (String, String, String, i64, i64, i64, String, i64) = conn
             .query_row("SELECT c.name, c.domain, c.tier, c.revenue, c.size, c.owner, r.body, (SELECT count(*) FROM customers) + (SELECT count(*) FROM customer_requests)
                         FROM customers c JOIN customer_requests r ON r.customer_id = c.id", [], |r| r.try_into())
