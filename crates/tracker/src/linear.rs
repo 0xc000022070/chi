@@ -37,7 +37,7 @@ const NEEDS: &str = "query($after: String) { customerNeeds(first: 100, after: $a
   pageInfo { hasNextPage endCursor } } }";
 const RELATIONS: &str = "query($after: String) { issueRelations(first: 100, after: $after) { nodes { type issue { id } relatedIssue { id } }
   pageInfo { hasNextPage endCursor } } }";
-const COMMENTS: &str = "query($after: String) { comments(first: 100, after: $after) { nodes { id body createdAt updatedAt user { email } issue { id } }
+const COMMENTS: &str = "query($after: String) { comments(first: 100, after: $after) { nodes { id body createdAt updatedAt user { email } issue { id } parent { id } }
   pageInfo { hasNextPage endCursor } } }";
 const DOCUMENTS: &str = "query($after: String) { documents(first: 50, after: $after) { nodes { id title content createdAt updatedAt creator { email } }
   pageInfo { hasNextPage endCursor } } }";
@@ -738,6 +738,12 @@ fn copy_comments(
             "INSERT INTO comments (issue_id, author, body, created_at, updated_at, linear_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (linear_id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
             (issue_id, users.get(&comment["user"]), text(&comment["body"]), created, epoch(text(&comment["updatedAt"])).unwrap_or(created), text(&comment["id"])),
+        )?;
+    }
+    for comment in comments.iter().filter(|c| !text(&c["parent"]["id"]).is_empty()) {
+        tx.execute(
+            "UPDATE comments SET parent_id = (SELECT id FROM comments WHERE linear_id = ?2) WHERE linear_id = ?1",
+            (text(&comment["id"]), text(&comment["parent"]["id"])),
         )?;
     }
     Ok(said)

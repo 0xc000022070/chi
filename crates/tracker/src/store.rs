@@ -868,14 +868,22 @@ pub struct Comment {
     pub body: String,
     pub created_at: i64,
     pub updated_at: i64,
+    pub parent: Option<i64>,
 }
 
 pub fn comments(conn: &Connection, issue_id: i64) -> Result<Vec<Comment>> {
-    conn.prepare("SELECT id, author, body, created_at, updated_at FROM comments WHERE issue_id = ?1 ORDER BY id")?
+    conn.prepare("SELECT id, author, body, created_at, updated_at, parent_id FROM comments WHERE issue_id = ?1 ORDER BY id")?
         .query_map([issue_id], |row| {
-            Ok(Comment { id: row.get(0)?, author: row.get(1)?, body: row.get(2)?, created_at: row.get(3)?, updated_at: row.get(4)? })
+            Ok(Comment { id: row.get(0)?, author: row.get(1)?, body: row.get(2)?, created_at: row.get(3)?, updated_at: row.get(4)?, parent: row.get(5)? })
         })?
         .collect()
+}
+
+pub fn reply_to(conn: &Connection, comment: i64, parent: i64, issue_id: i64) -> Result<usize> {
+    conn.execute(
+        "UPDATE comments SET parent_id = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM comments p WHERE p.id = ?2 AND p.issue_id = ?3 AND p.parent_id IS NULL)",
+        (comment, parent, issue_id),
+    )
 }
 
 pub const EMOJI: [&str; 8] = ["👍", "👎", "❤️", "🎉", "😄", "😕", "👀", "🚀"];
@@ -1558,6 +1566,21 @@ mod tests {
 
     fn changes(json: serde_json::Value) -> Changes {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn replies_attach_only_to_top_level_comments_of_the_same_issue() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'ENG', 'Eng', 0)", []).unwrap();
+        conn.execute("INSERT INTO issues (org_id, project_id, number, title, created_at, updated_at) VALUES (1, 1, 1, 'a', 0, 0), (1, 1, 2, 'b', 0, 0)", []).unwrap();
+        let (root, reply, nested, other) = (add_comment(&conn, 1, None, "root").unwrap(), add_comment(&conn, 1, None, "reply").unwrap(), add_comment(&conn, 1, None, "nested").unwrap(), add_comment(&conn, 2, None, "other").unwrap());
+        assert_eq!(reply_to(&conn, reply, root, 1).unwrap(), 1);
+        assert_eq!(reply_to(&conn, nested, reply, 1).unwrap(), 0);
+        assert_eq!(reply_to(&conn, other, root, 2).unwrap(), 0);
+        conn.execute("DELETE FROM comments WHERE id = ?1", [root]).unwrap();
+        assert_eq!(comments(&conn, 1).unwrap().iter().map(|c| c.body.as_str()).collect::<Vec<_>>(), ["nested"]);
     }
 
     #[test]

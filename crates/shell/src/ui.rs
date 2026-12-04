@@ -48,6 +48,7 @@ main .tabs a[aria-current]{color:var(--ink);font-weight:500;border-color:var(--a
 pre,code{font:13px/1.6 mono,ui-monospace,monospace}
 pre{overflow-x:auto;padding:12px;border-radius:6px;background:var(--surface);margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .frame{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.reply{margin:10px 0 0 18px;padding-left:12px;border-left:2px solid var(--line)}
 .lib{opacity:.55}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 24px;align-items:baseline;margin:0 0 16px;padding:16px;border:1px solid var(--line);border-radius:8px}
 dd{margin:0;overflow-wrap:anywhere}
@@ -518,6 +519,7 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                     dt { kbd { "Space" } } dd { "peek at the focused issue" }
                     dt { kbd { "Ctrl Shift P" } " " kbd { "Ctrl Shift M" } } dd { "parent, team of the open issue" }
                     dt { kbd { "Ctrl Shift ." } } dd { "copy the git branch name of the open issue" }
+                    dt { kbd { "Ctrl Shift ," } } dd { "copy the link of the open issue" }
                     dt { kbd { "e" } } dd { "edit the open issue" }
                     @if ctx.space == "tracker" {
                         dt { kbd { "g" } " then " kbd { "i m p v d s" } } dd { "inbox, my issues, projects, views, docs, settings" }

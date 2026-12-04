@@ -382,6 +382,7 @@ fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
     let mut items: Vec<(i64, Item)> = detail
         .comments
         .iter()
+        .filter(|c| c.parent.is_none())
         .map(|c| (c.created_at, Item::Said(c)))
         .collect();
     items.extend(detail.history.iter().map(|e| (e.at, Item::Did(e))));
@@ -398,18 +399,37 @@ fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
             @match item {
                 Item::Did(event) => div.frame.dim { (name(event.actor)) " " (describe(&event.field, &event.old, &event.new)) " · " (ago(event.at)) },
                 Item::Said(comment) => div.frame id={ "c" (comment.id) } {
-                    span.dim { strong { "@" (name(comment.author)) } " · " (ago(comment.created_at)) @if comment.updated_at > comment.created_at { " · edited" } }
-                    div.md { (markdown(&comment.body)) }
-                    (reactions(detail, ctx, key, comment.id))
-                    @if comment.author == Some(ctx.user_id) || ctx.role == Role::Owner {
+                    (said(comment, detail, ctx, key, &name(comment.author)))
+                    @for reply in detail.comments.iter().filter(|r| r.parent == Some(comment.id)) {
+                        div.reply id={ "c" (reply.id) } { (said(reply, detail, ctx, key, &name(reply.author))) }
+                    }
+                    @if ctx.role >= Role::Maintainer {
                         details {
-                            summary.dim { "edit" }
-                            form method="post" action={ "issues/" (key) "/comments/" (comment.id) } {
-                                textarea name="body" rows="5" { (comment.body) }
-                                div.actions { button { "save" } button name="delete" value="1" { "delete" } }
+                            summary.dim { "reply" }
+                            form method="post" action={ "issues/" (key) "/comments" } {
+                                input type="hidden" name="parent" value=(comment.id);
+                                textarea name="body" rows="3" required {}
+                                button { "reply" }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+fn said(comment: &Comment, detail: &Detail, ctx: &Ctx, key: &str, author: &str) -> Markup {
+    html! {
+        span.dim { strong { "@" (author) } " · " (ago(comment.created_at)) @if comment.updated_at > comment.created_at { " · edited" } }
+        div.md { (markdown(&comment.body)) }
+        (reactions(detail, ctx, key, comment.id))
+        @if comment.author == Some(ctx.user_id) || ctx.role == Role::Owner {
+            details {
+                summary.dim { "edit" }
+                form method="post" action={ "issues/" (key) "/comments/" (comment.id) } {
+                    textarea name="body" rows="5" { (comment.body) }
+                    div.actions { button { "save" } button name="delete" value="1" { "delete" } }
                 }
             }
         }
@@ -678,6 +698,7 @@ async fn issue(
                         (properties(&issue, &detail, &who, can, &ctx.email))
                         (toggles(&base, &detail, can))
                         button type="button" data-key="mod+>" value=(issue.branch()) onclick="navigator.clipboard.writeText(this.value).then(()=>this.textContent='copied')" { "copy git branch" }
+                        button type="button" data-key="mod+<" onclick="navigator.clipboard.writeText(location.origin+location.pathname).then(()=>this.textContent='copied')" { "copy link" }
                         p.dim { "updated " (ago(issue.updated_at)) @if let Some(at) = issue.completed_at { br; "closed " (ago(at)) } }
                     }
                 }
@@ -734,6 +755,8 @@ struct Said {
     #[serde(default)]
     body: String,
     #[serde(default)]
+    parent: Option<i64>,
+    #[serde(default)]
     delete: Option<String>,
 }
 
@@ -754,6 +777,10 @@ async fn comment(
             &said.body,
         )
         .await?;
+    if let Some(parent) = said.parent {
+        let issue_id = issue.id;
+        tracker.db.call(move |conn| store::reply_to(conn, id, parent, issue_id)).await?;
+    }
     Ok(Redirect::to(
         &ctx.href(&format!("/issues/{}#c{id}", issue.identifier())),
     ))

@@ -302,6 +302,7 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("notifications", "snoozed_until", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_close_months", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_archive_months", "INTEGER NOT NULL DEFAULT 0"),
+        ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),
     ] {
         shell::add_column(conn, table, column, decl)?;
     }
