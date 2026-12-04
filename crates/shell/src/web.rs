@@ -398,9 +398,9 @@ async fn create_org(
     Extension(visit): Extension<Visit>,
     Form(form): Form<NewOrg>,
 ) -> Result<Response, Failure> {
-    if !visit.native().is_some_and(|user| user.admin) {
+    let Some(owner) = visit.native().filter(|user| user.admin).map(|user| user.user_id) else {
         return Err(Failure::forbidden());
-    }
+    };
     let (name, slug) = (form.name.trim().to_owned(), form.slug.trim().to_owned());
     let slug_ok = !slug.is_empty()
         && !RESERVED.contains(&slug.as_str())
@@ -412,7 +412,7 @@ async fn create_org(
     }
     if !shell
         .db
-        .call(move |conn| store::create_org(conn, &slug, &name))
+        .call(move |conn| store::create_org(conn, &slug, &name, owner))
         .await?
     {
         return Err(Failure::bad_request("slug already in use"));

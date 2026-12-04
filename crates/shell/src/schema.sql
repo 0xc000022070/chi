@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS memberships (
   role TEXT NOT NULL,
   PRIMARY KEY (user_id, org_id)
 );
+INSERT OR IGNORE INTO memberships (user_id, org_id, role)
+SELECT u.id, o.id, 'owner' FROM users u CROSS JOIN orgs o
+WHERE u.admin = 1 AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = o.id AND m.role = 'owner');
 CREATE TABLE IF NOT EXISTS providers (
   id INTEGER PRIMARY KEY,
   org_id INTEGER NOT NULL REFERENCES orgs(id),

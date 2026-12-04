@@ -456,11 +456,17 @@ pub fn accept_invite(
     Ok(Joined::User(user_id))
 }
 
-pub fn create_org(conn: &Connection, slug: &str, name: &str) -> Result<bool> {
+pub fn create_org(conn: &Connection, slug: &str, name: &str, owner: i64) -> Result<bool> {
     let created = conn.execute(
         "INSERT INTO orgs (slug, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
         (slug, name),
     )?;
+    if created == 1 {
+        conn.execute(
+            "INSERT INTO memberships (user_id, org_id, role) VALUES (?1, ?2, 'owner')",
+            (owner, conn.last_insert_rowid()),
+        )?;
+    }
     Ok(created == 1)
 }
 
@@ -585,6 +591,24 @@ mod tests {
             admin,
             provider,
         }
+    }
+
+    #[test]
+    fn admins_own_orgs_left_without_an_owner() {
+        let conn = seeded();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let owners = |org| conn.query_row("SELECT group_concat(user_id) FROM memberships WHERE org_id = ?1 AND role = 'owner'", [org], |row| row.get::<_, String>(0)).unwrap();
+        assert_eq!(owners(1), "2");
+        assert_eq!(owners(2), "1");
+    }
+
+    #[test]
+    fn org_creator_is_an_assignable_owner() {
+        let conn = seeded();
+        assert!(create_org(&conn, "c", "C", 1).unwrap());
+        assert!(!create_org(&conn, "c", "C", 1).unwrap());
+        let emails: Vec<_> = people(&conn, 3).unwrap().into_iter().map(|p| p.email).collect();
+        assert_eq!(emails, ["root@x"]);
     }
 
     #[test]
