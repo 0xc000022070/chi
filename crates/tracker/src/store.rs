@@ -879,6 +879,10 @@ pub fn comments(conn: &Connection, issue_id: i64) -> Result<Vec<Comment>> {
         .collect()
 }
 
+pub fn delete_comment(conn: &Connection, id: i64) -> Result<usize> {
+    conn.execute("DELETE FROM comments WHERE id = ?1 OR parent_id = ?1", [id])
+}
+
 pub fn reply_to(conn: &Connection, comment: i64, parent: i64, issue_id: i64) -> Result<usize> {
     conn.execute(
         "UPDATE comments SET parent_id = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM comments p WHERE p.id = ?2 AND p.issue_id = ?3 AND p.parent_id IS NULL)",
@@ -1579,7 +1583,7 @@ mod tests {
         assert_eq!(reply_to(&conn, reply, root, 1).unwrap(), 1);
         assert_eq!(reply_to(&conn, nested, reply, 1).unwrap(), 0);
         assert_eq!(reply_to(&conn, other, root, 2).unwrap(), 0);
-        conn.execute("DELETE FROM comments WHERE id = ?1", [root]).unwrap();
+        delete_comment(&conn, root).unwrap();
         assert_eq!(comments(&conn, 1).unwrap().iter().map(|c| c.body.as_str()).collect::<Vec<_>>(), ["nested"]);
     }
 

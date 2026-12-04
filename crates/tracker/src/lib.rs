@@ -966,7 +966,7 @@ impl Tracker {
                 }
                 match body {
                     Some(body) => conn.execute("UPDATE comments SET body = ?2, updated_at = ?3 WHERE id = ?1", (comment_id, body.trim(), shell::now()))?,
-                    None => conn.execute("DELETE FROM comments WHERE id = ?1", [comment_id])?,
+                    None => store::delete_comment(conn, comment_id)?,
                 };
                 Ok(Some(Ok(key)))
             })
