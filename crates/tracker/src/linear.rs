@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, io::Read, path::Path};
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde_json::{Value, json};
@@ -505,7 +505,115 @@ pub fn import(data: &Path, slug: &str, key: &str) -> Result<String, String> {
     )
     .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(summary)
+    let files = copy_uploads(&data.join("tracker").join("files"), &mut conn, org_id, key)?;
+    Ok(format!("{summary}, {files} files"))
+}
+
+const UPLOADS: &str = "https://uploads.linear.app/";
+
+const TEXTS: [(&str, &str); 6] = [
+    ("SELECT id, description FROM issues WHERE org_id = ?1", "UPDATE issues SET description = ?2 WHERE id = ?1"),
+    ("SELECT c.id, c.body FROM comments c JOIN issues i ON i.id = c.issue_id WHERE i.org_id = ?1", "UPDATE comments SET body = ?2 WHERE id = ?1"),
+    ("SELECT id, body FROM documents WHERE org_id = ?1", "UPDATE documents SET body = ?2 WHERE id = ?1"),
+    ("SELECT id, description FROM plans WHERE org_id = ?1", "UPDATE plans SET description = ?2 WHERE id = ?1"),
+    ("SELECT u.id, u.body FROM plan_updates u JOIN plans p ON p.id = u.plan_id WHERE p.org_id = ?1", "UPDATE plan_updates SET body = ?2 WHERE id = ?1"),
+    ("SELECT id, description FROM initiatives WHERE org_id = ?1", "UPDATE initiatives SET description = ?2 WHERE id = ?1"),
+];
+
+fn upload_urls(text: &str) -> Vec<&str> {
+    text.match_indices(UPLOADS)
+        .map(|(at, _)| {
+            let rest = &text[at..];
+            &rest[..rest
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '<' | '>'))
+                .unwrap_or(rest.len())]
+        })
+        .collect()
+}
+
+fn download(key: &str, url: &str) -> Result<(String, Vec<u8>), String> {
+    let response = ureq::get(url)
+        .set("Authorization", key)
+        .call()
+        .map_err(|e| format!("{url}: {e}"))?;
+    let mime = response.content_type().to_owned();
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(crate::MAX_UPLOAD as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{url}: {e}"))?;
+    if bytes.is_empty() || bytes.len() > crate::MAX_UPLOAD {
+        return Err(format!("{url}: empty or larger than 25 MB"));
+    }
+    Ok((mime, bytes))
+}
+
+type Text = (usize, i64, String);
+
+fn upload_texts(conn: &Connection, org_id: i64) -> Result<Vec<Text>, String> {
+    let mut texts = Vec::new();
+    for (index, (select, _)) in TEXTS.iter().enumerate() {
+        let mut statement = conn.prepare(select).map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([org_id], |row| Ok((index, row.get(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            texts.push(row.map_err(|e| e.to_string())?);
+        }
+    }
+    texts.retain(|(_, _, text)| text.contains(UPLOADS));
+    Ok(texts)
+}
+
+fn local_file(files: &Path, conn: &Connection, org_id: i64, key: &str, url: &str) -> Result<Option<(i64, bool)>, String> {
+    let known = conn
+        .query_row("SELECT id FROM attachments WHERE org_id = ?1 AND url = ?2 AND file != ''", (org_id, url), |row| row.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(id) = known {
+        return Ok(Some((id, false)));
+    }
+    let (mime, bytes) = match download(key, url) {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("skipping upload {error}");
+            return Ok(None);
+        }
+    };
+    let file = shell::secret();
+    std::fs::write(files.join(&file), &bytes).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO attachments (org_id, title, url, file, mime, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        (org_id, url.rsplit('/').next().unwrap_or("file"), url, &file, &mime, bytes.len() as i64, shell::now()),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Some((conn.last_insert_rowid(), true)))
+}
+
+fn copy_uploads(files: &Path, conn: &mut Connection, org_id: i64, key: &str) -> Result<usize, String> {
+    std::fs::create_dir_all(files).map_err(|e| format!("{}: {e}", files.display()))?;
+    let texts = upload_texts(conn, org_id)?;
+    let mut local: HashMap<&str, String> = HashMap::new();
+    let mut copied = 0;
+    for url in texts.iter().flat_map(|(_, _, text)| upload_urls(text)) {
+        if local.contains_key(url) {
+            continue;
+        }
+        if let Some((id, fresh)) = local_file(files, conn, org_id, key, url)? {
+            copied += usize::from(fresh);
+            local.insert(url, format!("files/{id}"));
+        }
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for (index, id, text) in &texts {
+        let rewritten = local.iter().fold(text.clone(), |text, (url, file)| text.replace(url, file));
+        if &rewritten != text {
+            tx.execute(TEXTS[*index].1, (id, &rewritten)).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(copied)
 }
 
 fn copy_teams(
@@ -747,6 +855,12 @@ fn copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_urls_stop_at_markdown_and_html_delimiters() {
+        let text = "![a](https://uploads.linear.app/x/y/z) and <img src=\"https://uploads.linear.app/p/q\"> https://example.com/n";
+        assert_eq!(upload_urls(text), ["https://uploads.linear.app/x/y/z", "https://uploads.linear.app/p/q"]);
+    }
 
     #[test]
     fn linear_timestamps_become_epoch_seconds() {
