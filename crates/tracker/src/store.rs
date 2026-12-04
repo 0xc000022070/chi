@@ -865,6 +865,34 @@ pub fn comments(conn: &Connection, issue_id: i64) -> Result<Vec<Comment>> {
         .collect()
 }
 
+pub const EMOJI: [&str; 8] = ["👍", "👎", "❤️", "🎉", "😄", "😕", "👀", "🚀"];
+
+pub struct Reaction {
+    pub comment_id: i64,
+    pub emoji: String,
+    pub count: i64,
+    pub mine: bool,
+}
+
+pub fn reactions(conn: &Connection, issue_id: i64, user: i64) -> Result<Vec<Reaction>> {
+    conn.prepare(
+        "SELECT r.comment_id, r.emoji, count(*), max(r.user_id = ?2) FROM reactions r JOIN comments c ON c.id = r.comment_id
+         WHERE c.issue_id = ?1 GROUP BY r.comment_id, r.emoji ORDER BY min(r.created_at)",
+    )?
+    .query_map((issue_id, user), |row| {
+        Ok(Reaction { comment_id: row.get(0)?, emoji: row.get(1)?, count: row.get(2)?, mine: row.get(3)? })
+    })?
+    .collect()
+}
+
+pub fn toggle_reaction(conn: &Connection, comment_id: i64, user: i64, emoji: &str) -> Result<()> {
+    let removed = conn.execute("DELETE FROM reactions WHERE comment_id = ?1 AND user_id = ?2 AND emoji = ?3", (comment_id, user, emoji))?;
+    if removed == 0 {
+        conn.execute("INSERT INTO reactions (comment_id, user_id, emoji, created_at) VALUES (?1, ?2, ?3, ?4)", (comment_id, user, emoji, now()))?;
+    }
+    Ok(())
+}
+
 pub fn add_comment(
     conn: &Connection,
     issue_id: i64,
@@ -1515,6 +1543,21 @@ mod tests {
 
     fn changes(json: serde_json::Value) -> Changes {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn reactions_toggle_and_count_per_emoji() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'ENG', 'Eng', 0)", []).unwrap();
+        conn.execute("INSERT INTO issues (org_id, project_id, number, title, created_at, updated_at) VALUES (1, 1, 1, 'x', 0, 0)", []).unwrap();
+        let comment = add_comment(&conn, 1, Some(1), "hi").unwrap();
+        for user in [1, 2, 1] {
+            toggle_reaction(&conn, comment, user, "👍").unwrap();
+        }
+        let found = reactions(&conn, 1, 1).unwrap();
+        assert_eq!(found.iter().map(|r| (r.emoji.as_str(), r.count, r.mine)).collect::<Vec<_>>(), [("👍", 1, false)]);
     }
 
     #[test]

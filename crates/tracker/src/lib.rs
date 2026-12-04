@@ -294,6 +294,7 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("projects", "estimates", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "sla", "INTEGER NOT NULL DEFAULT 0"),
         ("issues", "plan_milestone_id", "INTEGER REFERENCES plan_milestones(id) ON DELETE SET NULL"),
+        ("issues", "archived_at", "INTEGER"),
     ] {
         shell::add_column(conn, table, column, decl)?;
     }
@@ -944,6 +945,53 @@ impl Tracker {
                 Ok(key)
             }
         }
+    }
+
+    pub async fn react(&self, ctx: &Ctx, comment_id: i64, emoji: String) -> Result<String, Failure> {
+        ctx.require(Role::Maintainer)?;
+        if !store::EMOJI.contains(&emoji.as_str()) {
+            return Err(Failure::bad_request("unknown reaction"));
+        }
+        let (org_id, user) = (ctx.org_id, ctx.user_id);
+        let key = self
+            .db
+            .call(move |conn| {
+                let key = rusqlite::OptionalExtension::optional(conn.query_row(
+                    "SELECT p.prefix || '-' || i.number FROM comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
+                     WHERE c.id = ?1 AND i.org_id = ?2",
+                    (comment_id, org_id),
+                    |row| row.get::<_, String>(0),
+                ))?;
+                if key.is_some() {
+                    store::toggle_reaction(conn, comment_id, user, &emoji)?;
+                }
+                Ok(key)
+            })
+            .await?
+            .ok_or_else(Failure::not_found)?;
+        self.shell.publish(org_id, "issues");
+        Ok(key)
+    }
+
+    pub async fn archive(&self, ctx: &Ctx, issue: &Issue, on: bool) -> Result<(), Failure> {
+        ctx.require(Role::Maintainer)?;
+        let (issue_id, user) = (issue.id, ctx.user_id);
+        self.db
+            .call(move |conn| {
+                let at = shell::now();
+                let changed = conn.execute(
+                    "UPDATE issues SET archived_at = CASE WHEN ?2 THEN ?3 END WHERE id = ?1 AND (archived_at IS NULL) = ?2",
+                    (issue_id, on, at),
+                )?;
+                if changed > 0 {
+                    let (old, new) = if on { ("", "archived") } else { ("archived", "") };
+                    conn.execute("INSERT INTO history (issue_id, actor, field, old, new, at) VALUES (?1, ?2, 'archive', ?3, ?4, ?5)", (issue_id, user, old, new, at))?;
+                }
+                Ok(())
+            })
+            .await?;
+        self.shell.publish(ctx.org_id, "issues");
+        Ok(())
     }
 
     pub async fn set_subscribed(&self, ctx: &Ctx, issue: &Issue, on: bool) -> Result<(), Failure> {

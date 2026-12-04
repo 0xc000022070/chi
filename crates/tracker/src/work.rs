@@ -22,6 +22,7 @@ pub fn routes() -> Router<Tracker> {
     Router::new()
         .route("/nav.json", get(nav))
         .route("/my-issues", get(my_issues))
+        .route("/archive", get(archive))
         .route("/issues/bulk", post(bulk))
         .route("/team/{key}", get(team))
         .route("/team/{key}/triage", get(triage).post(sort_triage))
@@ -280,7 +281,7 @@ async fn fetch(
         .db
         .call(move |conn| {
             cycles::ensure_org(conn, org_id)?;
-            Ok((store::issues(conn, org_id, &condition, params, order, 500)?, plans::plans(conn, org_id)?))
+            Ok((store::issues(conn, org_id, &format!("({condition}) AND i.archived_at IS NULL"), params, order, 500)?, plans::plans(conn, org_id)?))
         })
         .await
 }
@@ -383,6 +384,25 @@ struct Bulk {
     plan: String,
     #[serde(default)]
     cycle: String,
+}
+
+async fn archive(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Html<String>, Failure> {
+    let org_id = ctx.org_id;
+    let (issues, plans) = tracker
+        .db
+        .call(move |conn| Ok((store::issues(conn, org_id, "i.archived_at IS NOT NULL", Vec::new(), "i.archived_at DESC", 500)?, plans::plans(conn, org_id)?)))
+        .await?;
+    let who = tracker.people(ctx.org_id).await?;
+    let lists = Lists { who: &who, plans: &plans, can: false, back: "archive".to_owned() };
+    Ok(org_page(
+        &ctx,
+        "Archive",
+        html! {
+            header.head { h1 { "Archive" } }
+            @if issues.is_empty() { p.dim { "Nothing archived. Archive an issue from its page." } }
+            (issue_list(&issues, "none", &lists))
+        },
+    ))
 }
 
 async fn bulk(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Form(bulk): Form<Bulk>) -> Result<Redirect, Failure> {

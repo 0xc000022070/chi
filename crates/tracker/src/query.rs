@@ -5,7 +5,7 @@ use shell::find::tokens;
 use crate::{CLOSED, OPEN, PRIORITIES, People, STATUSES, split_identifier};
 
 pub const HELP: &str = "status: assignee:me|none|handle creator: label:|none team: plan:|none cycle:current|upcoming|N|none priority: milestone:|none parent:ID|none \
-has:error|parent|children|estimate|due|links is:open|closed|blocked due:overdue since:7d before:2026-11-01 sort:updated|created|priority|due|manual, -key: negates, other words search the text";
+has:error|parent|children|estimate|due|links is:open|closed|blocked|archived due:overdue since:7d before:2026-11-01 sort:updated|created|priority|due|manual, -key: negates, other words search the text";
 
 pub struct Compiled {
     pub condition: String,
@@ -108,7 +108,8 @@ fn is(lower: &[String]) -> Result<String, String> {
             "EXISTS (SELECT 1 FROM relations r JOIN issues b ON b.id = r.issue_id WHERE r.other_id = i.id AND r.kind = 'blocks' AND b.status IN ('{}'))",
             OPEN.join("', '")
         ),
-        _ => return Err("is: takes open, closed or blocked".to_owned()),
+        Some("archived") => "i.archived_at IS NOT NULL".to_owned(),
+        _ => return Err("is: takes open, closed, blocked or archived".to_owned()),
     })
 }
 
@@ -296,12 +297,11 @@ pub fn compile(query: &str, me: i64, who: &People) -> Result<Compiled, String> {
         });
     }
     search(&text, &mut conditions, &mut params);
+    if !tokens(query).iter().any(|token| token.to_lowercase().trim_start_matches('-').starts_with("is:archived")) {
+        conditions.push("i.archived_at IS NULL".to_owned());
+    }
     Ok(Compiled {
-        condition: if conditions.is_empty() {
-            "1".to_owned()
-        } else {
-            conditions.join(" AND ")
-        },
+        condition: conditions.join(" AND "),
         params,
         order: sort,
     })
@@ -351,6 +351,8 @@ mod tests {
             Some(&Value::from("\"crash\"*".to_owned()))
         );
         assert!(compile("color:red", 1, &who).is_err());
+        assert!(compile("", 1, &who).unwrap().condition.contains("i.archived_at IS NULL"));
+        assert!(!compile("is:archived", 1, &who).unwrap().condition.contains("i.archived_at IS NULL"));
         assert_eq!(compile("in:issues since:2d", 1, &who).unwrap().params.len(), 1);
         assert!(compile("status:nope", 1, &who).is_err());
         assert!(compile("sort:,", 1, &who).is_err());

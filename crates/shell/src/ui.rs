@@ -202,6 +202,7 @@ body.tracker #status{display:none}
 .line .when{width:72px;flex:none;text-align:right;color:var(--muted);font-size:12px}
 .icon{flex:none;color:var(--muted)}
 .chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border:1px solid var(--line);border-radius:11px;font-size:12px;color:var(--muted);white-space:nowrap}
+.reactions fieldset{display:flex;gap:6px;flex-wrap:wrap;align-items:center;border:0;padding:0;margin:8px 0 0}.reactions details{display:flex;gap:6px}.reactions details[open]{display:flex}.reactions summary{list-style:none;cursor:pointer}.reactions button.chip{cursor:pointer;background:none}.reactions button[aria-pressed=true]{border-color:var(--accent);color:var(--ink)}
 .chip i{width:7px;height:7px;border-radius:50%;background:var(--accent)}
 .avatar{display:inline-grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:9px;font-weight:600}
 .avatar.none{background:none;border:1px dashed var(--muted)}
@@ -423,6 +424,7 @@ fn sections(space: &str) -> Vec<(&'static str, Links)> {
                     ("views", "Views"),
                     ("docs", "Docs"),
                     ("projects", "Teams"),
+                    ("archive", "Archive"),
                 ],
             ),
         ],

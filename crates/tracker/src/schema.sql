@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS issues (
   plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
   cycle_id INTEGER REFERENCES cycles(id) ON DELETE SET NULL,
   plan_milestone_id INTEGER REFERENCES plan_milestones(id) ON DELETE SET NULL,
+  archived_at INTEGER,
   UNIQUE (project_id, number)
 );
 CREATE INDEX IF NOT EXISTS issues_by_org ON issues (org_id, updated_at);
@@ -153,6 +154,13 @@ CREATE TABLE IF NOT EXISTS comments (
   linear_id TEXT UNIQUE
 );
 CREATE INDEX IF NOT EXISTS comments_by_issue ON comments (issue_id, id);
+CREATE TABLE IF NOT EXISTS reactions (
+  comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  emoji TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (comment_id, user_id, emoji)
+);
 CREATE TABLE IF NOT EXISTS history (
   id INTEGER PRIMARY KEY,
   issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,

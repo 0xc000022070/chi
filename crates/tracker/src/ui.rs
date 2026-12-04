@@ -38,13 +38,15 @@ pub fn routes() -> Router<Tracker> {
         .route("/issues/{key}/move", post(move_issue))
         .route("/issues/{key}/comments", post(comment))
         .route("/issues/{key}/comments/{id}", post(edit_comment))
+        .route("/issues/{key}/comments/{id}/react", post(react))
         .route("/issues/{key}/relations", post(relate))
         .route("/issues/{key}/links", post(attach_link))
         .route(
             "/issues/{key}/files",
             post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD + 1024 * 1024)),
         )
-        .route("/issues/{key}/subscribe", post(subscribe))
+        .route("/issues/{key}/subscribe", post(toggle))
+        .route("/issues/{key}/archive", post(toggle))
         .route("/files/{id}", get(file))
 }
 
@@ -329,12 +331,14 @@ async fn from_error(
 #[derive(Default)]
 struct Detail {
     comments: Vec<Comment>,
+    reactions: Vec<store::Reaction>,
     history: Vec<Event>,
     relations: Vec<Relation>,
     attachments: Vec<Attachment>,
     links: Vec<Link>,
     children: Vec<Issue>,
     subscribed: bool,
+    archived: bool,
     milestones: Vec<Milestone>,
     projects: Vec<Project>,
     plans: Vec<crate::plans::Plan>,
@@ -355,6 +359,15 @@ fn choices(conn: &rusqlite::Connection, org_id: i64, project_id: i64, plan_id: O
         plan_milestones: match plan_id { Some(plan) => crate::plans::milestones(conn, plan)?, None => Vec::new() },
         customers: crate::customers::customers(conn, org_id)?,
         ..Detail::default()
+    })
+}
+
+fn personal(conn: &rusqlite::Connection, id: i64, user: i64, detail: Detail) -> rusqlite::Result<Detail> {
+    Ok(Detail {
+        reactions: store::reactions(conn, id, user)?,
+        archived: conn.query_row("SELECT archived_at IS NOT NULL FROM issues WHERE id = ?1", [id], |row| row.get(0))?,
+        subscribed: conn.query_row("SELECT EXISTS (SELECT 1 FROM subscriptions WHERE issue_id = ?1 AND user_id = ?2)", (id, user), |row| row.get(0))?,
+        ..detail
     })
 }
 
@@ -384,6 +397,7 @@ fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
                 Item::Said(comment) => div.frame id={ "c" (comment.id) } {
                     span.dim { strong { "@" (name(comment.author)) } " · " (ago(comment.created_at)) @if comment.updated_at > comment.created_at { " · edited" } }
                     div.md { (markdown(&comment.body)) }
+                    (reactions(detail, ctx, key, comment.id))
                     @if comment.author == Some(ctx.user_id) || ctx.role == Role::Owner {
                         details {
                             summary.dim { "edit" }
@@ -393,6 +407,47 @@ fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+fn crumbs(issue: &Issue, detail: &Detail, who: &People, key: &str) -> Markup {
+    html! {
+        p.dim {
+            a href={ "team/" (issue.prefix) } { (issue.project) } " › " (key)
+            @if !issue.parent.is_empty() { " · sub-issue of " (autolink(&issue.parent)) }
+            @if let Some(error) = issue.error_ref { " · from " a href={ "bugs/" (error) } { "error #" (error) } }
+            @if detail.archived { " · " strong { "archived" } }
+            " · opened " @if issue.creator.is_some() { "by @" (who.name(issue.creator)) " " } (ago(issue.created_at))
+        }
+    }
+}
+
+fn toggles(base: &str, detail: &Detail, can: bool) -> Markup {
+    html! {
+        form method="post" action={ (base) "/subscribe" } {
+            @if detail.subscribed { button name="on" value="0" data-key="S" { "unsubscribe" } } @else { button name="on" value="1" data-key="S" { "subscribe" } }
+        }
+        @if can {
+            form method="post" action={ (base) "/archive" } {
+                @if detail.archived { button name="on" value="0" { "restore" } } @else { button name="on" value="1" { "archive" } }
+            }
+        }
+    }
+}
+
+fn reactions(detail: &Detail, ctx: &Ctx, key: &str, comment: i64) -> Markup {
+    html! {
+        form.reactions method="post" action={ "issues/" (key) "/comments/" (comment) "/react" } {
+            fieldset disabled[ctx.role < Role::Maintainer] {
+                @for reaction in detail.reactions.iter().filter(|r| r.comment_id == comment) {
+                    button.chip name="emoji" value=(reaction.emoji) aria-pressed=(reaction.mine) { (reaction.emoji) " " (reaction.count) }
+                }
+                details {
+                    summary.chip title="add reaction" { "+" }
+                    @for emoji in store::EMOJI { button.chip name="emoji" value=(emoji) { (emoji) } }
                 }
             }
         }
@@ -518,9 +573,8 @@ async fn issue(
                 attachments: store::attachments(conn, id)?,
                 links: store::links(conn, id)?,
                 children: store::issues(conn, org_id, "i.parent_id = ?", vec![id.into()], "i.sort, i.id", 200)?,
-                subscribed: conn.query_row("SELECT EXISTS (SELECT 1 FROM subscriptions WHERE issue_id = ?1 AND user_id = ?2)", (id, user), |row| row.get(0))?,
                 requests: crate::customers::requests(conn, org_id, "r.issue_id", id)?,
-                ..choices(conn, org_id, project_id, plan_id)?
+                ..personal(conn, id, user, choices(conn, org_id, project_id, plan_id)?)?
             })
         })
         .await?;
@@ -531,12 +585,7 @@ async fn issue(
         &format!("{key} {}", issue.title),
         html! {
             div data-live="issues" {
-                p.dim {
-                    a href={ "team/" (issue.prefix) } { (issue.project) } " › " (key)
-                    @if !issue.parent.is_empty() { " · sub-issue of " (autolink(&issue.parent)) }
-                    @if let Some(error) = issue.error_ref { " · from " a href={ "bugs/" (error) } { "error #" (error) } }
-                    " · opened " @if issue.creator.is_some() { "by @" (who.name(issue.creator)) " " } (ago(issue.created_at))
-                }
+                (crumbs(&issue, &detail, &who, &key))
                 h1 { (issue.title) }
                 div.split {
                     div {
@@ -616,9 +665,7 @@ async fn issue(
                     }
                     aside {
                         (properties(&issue, &detail, &who, can, &ctx.email))
-                        form method="post" action={ (base) "/subscribe" } {
-                            @if detail.subscribed { button name="on" value="0" data-key="S" { "unsubscribe" } } @else { button name="on" value="1" data-key="S" { "subscribe" } }
-                        }
+                        (toggles(&base, &detail, can))
                         p.dim { "updated " (ago(issue.updated_at)) @if let Some(at) = issue.completed_at { br; "closed " (ago(at)) } }
                     }
                 }
@@ -698,6 +745,21 @@ async fn comment(
     Ok(Redirect::to(
         &ctx.href(&format!("/issues/{}#c{id}", issue.identifier())),
     ))
+}
+
+#[derive(Deserialize)]
+struct React {
+    emoji: String,
+}
+
+async fn react(
+    State(tracker): State<Tracker>,
+    Extension(ctx): Extension<Ctx>,
+    Path((_, id)): Path<(String, i64)>,
+    Form(react): Form<React>,
+) -> Result<Redirect, Failure> {
+    let key = tracker.react(&ctx, id, react.emoji).await?;
+    Ok(Redirect::to(&ctx.href(&format!("/issues/{key}#c{id}"))))
 }
 
 async fn edit_comment(
@@ -798,14 +860,20 @@ struct On {
     on: String,
 }
 
-async fn subscribe(
+async fn toggle(
     State(tracker): State<Tracker>,
     Extension(ctx): Extension<Ctx>,
+    path: axum::extract::MatchedPath,
     Path(key): Path<String>,
     Form(form): Form<On>,
 ) -> Result<Redirect, Failure> {
     let issue = tracker.issue(&ctx, &key).await?;
-    tracker.set_subscribed(&ctx, &issue, form.on == "1").await?;
+    let on = form.on == "1";
+    if path.as_str().ends_with("/archive") {
+        tracker.archive(&ctx, &issue, on).await?;
+    } else {
+        tracker.set_subscribed(&ctx, &issue, on).await?;
+    }
     Ok(Redirect::to(&ctx.href(&format!("/issues/{key}"))))
 }
 
