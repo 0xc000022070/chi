@@ -75,7 +75,7 @@ struct Slice {
 const BY: [&str; 8] = ["status", "priority", "assignee", "team", "project", "cycle", "label", "customer"];
 const SCOPES: [&str; 3] = ["open", "completed", "all"];
 
-fn slice(conn: &Connection, org_id: i64, by: &str, scope: &str) -> Result<Vec<(Option<String>, i64)>> {
+fn slice(conn: &Connection, org_id: i64, viewer: i64, by: &str, scope: &str) -> Result<Vec<(Option<String>, i64)>> {
     let (key, join) = match by {
         "priority" => ("CAST(i.priority AS TEXT)", ""),
         "assignee" => ("CAST(i.assignee AS TEXT)", ""),
@@ -93,14 +93,15 @@ fn slice(conn: &Connection, org_id: i64, by: &str, scope: &str) -> Result<Vec<(O
     };
     let sql = format!(
         "SELECT {key}, count(DISTINCT i.id) FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN plans pl ON pl.id = i.plan_id
-         LEFT JOIN cycles c ON c.id = i.cycle_id {join} WHERE i.org_id = ?1 AND {filter} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50"
+         LEFT JOIN cycles c ON c.id = i.cycle_id {join} WHERE i.org_id = ?1 AND {filter} AND {} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50",
+        crate::store::visible(viewer)
     );
     conn.prepare(&sql)?.query_map([org_id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
 }
 
-fn weekly(conn: &Connection, column: &str, org_id: i64, now: i64) -> Result<Vec<i64>> {
+fn weekly(conn: &Connection, column: &str, org_id: i64, viewer: i64, now: i64) -> Result<Vec<i64>> {
     let mut weeks = vec![0; WEEKS as usize];
-    let sql = format!("SELECT (?2 - {column}) / ?3, count(*) FROM issues WHERE org_id = ?1 AND {column} > ?2 - ?3 * ?4 GROUP BY 1");
+    let sql = format!("SELECT (?2 - {column}) / ?3, count(*) FROM issues WHERE org_id = ?1 AND {column} > ?2 - ?3 * ?4 AND project_id NOT IN {} GROUP BY 1", crate::store::hidden(viewer));
     for row in conn.prepare(&sql)?.query_map((org_id, now, WEEK, WEEKS), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
         let (ago, n) = row?;
         if let Some(slot) = weeks.get_mut((WEEKS - 1 - ago) as usize) {
@@ -110,8 +111,8 @@ fn weekly(conn: &Connection, column: &str, org_id: i64, now: i64) -> Result<Vec<
     Ok(weeks)
 }
 
-fn weeks(conn: &Connection, org_id: i64, now: i64) -> Result<Vec<(i64, i64)>> {
-    Ok(weekly(conn, "created_at", org_id, now)?.into_iter().zip(weekly(conn, "completed_at", org_id, now)?).collect())
+fn weeks(conn: &Connection, org_id: i64, viewer: i64, now: i64) -> Result<Vec<(i64, i64)>> {
+    Ok(weekly(conn, "created_at", org_id, viewer, now)?.into_iter().zip(weekly(conn, "completed_at", org_id, viewer, now)?).collect())
 }
 
 fn label(by: &str, key: Option<String>, who: &crate::People) -> String {
@@ -126,10 +127,10 @@ fn label(by: &str, key: Option<String>, who: &crate::People) -> String {
 }
 
 async fn insights(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Query(pick): Query<Slice>) -> Result<Html<String>, Failure> {
-    let (org_id, now) = (ctx.org_id, now());
+    let (org_id, now, viewer) = (ctx.org_id, now(), crate::viewer(&ctx));
     let by = BY.into_iter().find(|b| *b == pick.by).unwrap_or("status");
     let scope = SCOPES.into_iter().find(|s| *s == pick.scope).unwrap_or("open");
-    let (rows, weeks) = tracker.db.call(move |conn| Ok((slice(conn, org_id, by, scope)?, weeks(conn, org_id, now)?))).await?;
+    let (rows, weeks) = tracker.db.call(move |conn| Ok((slice(conn, org_id, viewer, by, scope)?, weeks(conn, org_id, viewer, now)?))).await?;
     let who = tracker.people(org_id).await?;
     let rows: Vec<_> = rows.into_iter().map(|(key, n)| (label(by, key, &who), n)).collect();
     let top = rows.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
@@ -182,13 +183,14 @@ mod tests {
     fn slices_group_by_field_and_scope_and_weeks_run_oldest_first() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE projects (id INTEGER PRIMARY KEY, prefix TEXT, name TEXT);
+            "CREATE TABLE projects (id INTEGER PRIMARY KEY, prefix TEXT, name TEXT, private INTEGER DEFAULT 0);
+             CREATE TABLE team_members (project_id INTEGER, user_id INTEGER);
              CREATE TABLE plans (id INTEGER PRIMARY KEY, name TEXT);
              CREATE TABLE cycles (id INTEGER PRIMARY KEY, number INTEGER);
              CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT);
              CREATE TABLE issue_labels (issue_id INTEGER, label_id INTEGER);
              CREATE TABLE issues (id INTEGER PRIMARY KEY, org_id INTEGER, project_id INTEGER, plan_id INTEGER, cycle_id INTEGER, status TEXT, priority INTEGER, assignee INTEGER, created_at INTEGER, completed_at INTEGER);
-             INSERT INTO projects VALUES (1, 'CORE', 'Core');
+             INSERT INTO projects VALUES (1, 'CORE', 'Core', 0);
              INSERT INTO cycles VALUES (1, 4);
              INSERT INTO labels VALUES (1, 'bug'), (2, 'ui');
              INSERT INTO issue_labels VALUES (1, 1), (2, 1), (2, 2);
@@ -197,13 +199,13 @@ mod tests {
                                        (3, 2, 1, NULL, NULL, 'todo', 1, 7, 1000000 - 100, NULL);",
         )
         .unwrap();
-        let s = |by, scope| slice(&conn, 1, by, scope).unwrap();
+        let s = |by, scope| slice(&conn, 1, crate::store::EVERYONE, by, scope).unwrap();
         assert_eq!(s("priority", "open"), [(Some("1".to_owned()), 1)]);
         assert_eq!(s("label", "all"), [(Some("bug".to_owned()), 2), (Some("ui".to_owned()), 1)]);
         assert_eq!(s("cycle", "all"), [(None, 1), (Some("CORE cycle 4".to_owned()), 1)]);
         assert_eq!(s("status", "completed"), [(Some("done".to_owned()), 1)]);
         assert_eq!(s("x; DROP TABLE issues", "all").len(), 2);
-        let w = weeks(&conn, 1, 1_000_000).unwrap();
+        let w = weeks(&conn, 1, crate::store::EVERYONE, 1_000_000).unwrap();
         assert_eq!((w[11], w[10]), ((1, 1), (1, 0)));
     }
 }

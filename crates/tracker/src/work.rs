@@ -277,12 +277,13 @@ async fn fetch(
     params: Vec<Value>,
     order: &'static str,
 ) -> Result<(Vec<Issue>, Vec<Plan>), Failure> {
-    let (org_id, visible) = (ctx.org_id, store::visible(crate::viewer(ctx)));
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(ctx));
+    let visible = store::visible(viewer);
     tracker
         .db
         .call(move |conn| {
             cycles::ensure_org(conn, org_id)?;
-            Ok((store::issues(conn, org_id, &format!("({condition}) AND i.archived_at IS NULL AND {visible}"), params, order, 500)?, plans::plans(conn, org_id)?))
+            Ok((store::issues(conn, org_id, &format!("({condition}) AND i.archived_at IS NULL AND {visible}"), params, order, 500)?, plans::plans(conn, org_id, viewer)?))
         })
         .await
 }
@@ -298,13 +299,14 @@ fn tabs(base: &str, current: &str, tabs: &[(&str, &str)]) -> Markup {
 }
 
 async fn nav(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Json<serde_json::Value>, Failure> {
-    let (org_id, user, hidden) = (ctx.org_id, ctx.user_id, store::hidden(crate::viewer(&ctx)));
+    let (org_id, user, viewer) = (ctx.org_id, ctx.user_id, crate::viewer(&ctx));
+    let (hidden, seen) = (store::hidden(viewer), store::seen(viewer));
     let (unread, teams) = tracker
         .db
         .call(move |conn| {
             cycles::ensure_org(conn, org_id)?;
             let unread: i64 = conn.query_row(
-                "SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL AND snoozed_until <= unixepoch()",
+                &format!("SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL AND snoozed_until <= unixepoch() AND {seen}"),
                 (org_id, user),
                 |row| row.get(0),
             )?;
@@ -388,10 +390,11 @@ struct Bulk {
 }
 
 async fn archive(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Html<String>, Failure> {
-    let (org_id, visible) = (ctx.org_id, store::visible(crate::viewer(&ctx)));
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
+    let visible = store::visible(viewer);
     let (issues, plans) = tracker
         .db
-        .call(move |conn| Ok((store::issues(conn, org_id, &format!("i.archived_at IS NOT NULL AND {visible}"), Vec::new(), "i.archived_at DESC", 500)?, plans::plans(conn, org_id)?)))
+        .call(move |conn| Ok((store::issues(conn, org_id, &format!("i.archived_at IS NOT NULL AND {visible}"), Vec::new(), "i.archived_at DESC", 500)?, plans::plans(conn, org_id, viewer)?)))
         .await?;
     let who = tracker.people(ctx.org_id).await?;
     let lists = Lists { who: &who, plans: &plans, can: false, back: "archive".to_owned() };
@@ -424,7 +427,7 @@ async fn bulk(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Fo
 }
 
 async fn team_of(tracker: &Tracker, ctx: &Ctx, key: &str) -> Result<Project, Failure> {
-    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(ctx));
     let key = key.to_owned();
     tracker
         .db
@@ -738,8 +741,8 @@ async fn plan_list(
     Extension(ctx): Extension<Ctx>,
     Query(filter): Query<PlanFilter>,
 ) -> Result<Html<String>, Failure> {
-    let org_id = ctx.org_id;
-    let all = tracker.db.call(move |conn| plans::plans(conn, org_id)).await?;
+    let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
+    let all = tracker.db.call(move |conn| plans::plans(conn, org_id, viewer)).await?;
     let who = tracker.people(ctx.org_id).await?;
     let shown: Vec<&Plan> = all.iter().filter(|plan| filter.team.is_empty() || plan.team.eq_ignore_ascii_case(&filter.team)).collect();
     Ok(org_page(
@@ -851,7 +854,7 @@ async fn plan(
     let (plan, updates, teams, milestones, dependencies) = tracker
         .db
         .call(move |conn| {
-            Ok((plans::plan(conn, org_id, id)?, plans::updates(conn, id)?, store::projects(conn, org_id, viewer)?, plans::milestones(conn, id)?, plans::dependencies(conn, id)?))
+            Ok((plans::plan(conn, org_id, id, viewer)?, plans::updates(conn, id)?, store::projects(conn, org_id, viewer)?, plans::milestones(conn, id, viewer)?, plans::dependencies(conn, id)?))
         })
         .await?;
     let plan = plan.ok_or_else(Failure::not_found)?;

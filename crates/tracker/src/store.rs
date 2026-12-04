@@ -209,6 +209,10 @@ pub fn hidden(viewer: i64) -> String {
     format!("(SELECT id FROM projects WHERE private = 1 AND {viewer} > 0 AND id NOT IN (SELECT project_id FROM team_members WHERE user_id = {viewer}))")
 }
 
+pub fn seen(viewer: i64) -> String {
+    format!("(issue_id IS NULL OR issue_id NOT IN (SELECT id FROM issues WHERE project_id IN {}))", hidden(viewer))
+}
+
 pub fn visible(viewer: i64) -> String {
     format!("i.project_id NOT IN {}", hidden(viewer))
 }
@@ -1599,14 +1603,16 @@ pub fn notifications(
     conn: &Connection,
     org_id: i64,
     user_id: i64,
+    viewer: i64,
     unread: bool,
     limit: i64,
 ) -> Result<Vec<Notification>> {
-    conn.prepare(
+    conn.prepare(&format!(
         "SELECT n.id, coalesce(p.prefix || '-' || i.number, ''), coalesce(i.title, ''), n.actor, n.text, n.created_at, n.read_at IS NOT NULL, n.snoozed_until > unixepoch()
          FROM notifications n LEFT JOIN issues i ON i.id = n.issue_id LEFT JOIN projects p ON p.id = i.project_id
-         WHERE n.org_id = ?1 AND n.user_id = ?2 AND (NOT ?3 OR (n.read_at IS NULL AND n.snoozed_until <= unixepoch())) ORDER BY n.id DESC LIMIT ?4",
-    )?
+         WHERE n.org_id = ?1 AND n.user_id = ?2 AND {} AND (NOT ?3 OR (n.read_at IS NULL AND n.snoozed_until <= unixepoch())) ORDER BY n.id DESC LIMIT ?4",
+        seen(viewer)
+    ))?
     .query_map((org_id, user_id, unread, limit), |row| {
         Ok(Notification {
             id: row.get(0)?,
@@ -1657,6 +1663,9 @@ mod tests {
         assert_eq!(projects(&conn, 1, 8).unwrap().len(), 1);
         assert!(!can_see(&conn, 1, 8).unwrap() && can_see(&conn, 1, 7).unwrap());
         assert_eq!(access(&conn, 1).unwrap(), (true, vec![7]));
+        notify(&conn, 1, &[7, 8], 1, None, "a", "commented").unwrap();
+        let inbox = |user| notifications(&conn, 1, user, user, false, 10).unwrap().len();
+        assert_eq!([inbox(7), inbox(8)], [1, 0]);
     }
 
     #[test]
@@ -1683,9 +1692,9 @@ mod tests {
             "INSERT INTO notifications (org_id, user_id, text, created_at, snoozed_until) VALUES (1, 1, 'later', 0, unixepoch() + 3600), (1, 1, 'woke', 0, unixepoch() - 1), (1, 1, 'now', 0, 0);",
         )
         .unwrap();
-        let unread = notifications(&conn, 1, 1, true, 10).unwrap();
+        let unread = notifications(&conn, 1, 1, EVERYONE, true, 10).unwrap();
         assert_eq!(unread.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["now", "woke"]);
-        assert!(notifications(&conn, 1, 1, false, 10).unwrap().iter().any(|n| n.snoozed && n.text == "later"));
+        assert!(notifications(&conn, 1, 1, EVERYONE, false, 10).unwrap().iter().any(|n| n.snoozed && n.text == "later"));
     }
 
     #[test]

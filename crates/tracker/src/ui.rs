@@ -123,10 +123,10 @@ async fn list(
         Ok(issues) => (issues, None),
         Err(Failure(_, message)) => (Vec::new(), Some(message)),
     };
-    let (org_id, user) = (ctx.org_id, ctx.user_id);
+    let (org_id, user, viewer) = (ctx.org_id, ctx.user_id, crate::viewer(&ctx));
     let (views, plans) = tracker
         .db
-        .call(move |conn| Ok((store::views(conn, org_id, user)?, crate::plans::plans(conn, org_id)?)))
+        .call(move |conn| Ok((store::views(conn, org_id, user)?, crate::plans::plans(conn, org_id, viewer)?)))
         .await?;
     let group = if work::GROUPS.contains(&listing.group.as_str()) { listing.group.as_str() } else { "status" };
     let lists = work::Lists { who: &who, plans: &plans, can: ctx.role >= Role::Maintainer, back: format!("issues?q={}&group={group}", url_encode(&q)) };
@@ -222,7 +222,7 @@ async fn new_issue(
             Ok((
                 store::projects(conn, org_id, viewer)?,
                 store::templates(conn, org_id)?,
-                crate::plans::plans(conn, org_id)?,
+                crate::plans::plans(conn, org_id, viewer)?,
             ))
         })
         .await?;
@@ -356,10 +356,10 @@ fn choices(conn: &rusqlite::Connection, org_id: i64, viewer: i64, project_id: i6
     Ok(Detail {
         milestones: store::milestones(conn, project_id)?,
         projects: store::projects(conn, org_id, viewer)?,
-        plans: crate::plans::plans(conn, org_id)?,
+        plans: crate::plans::plans(conn, org_id, viewer)?,
         cycles: crate::cycles::cycles(conn, project_id)?,
         states: store::team_states(conn, project_id)?,
-        plan_milestones: match plan_id { Some(plan) => crate::plans::milestones(conn, plan)?, None => Vec::new() },
+        plan_milestones: match plan_id { Some(plan) => crate::plans::milestones(conn, plan, viewer)?, None => Vec::new() },
         customers: crate::customers::customers(conn, org_id)?,
         ..Detail::default()
     })

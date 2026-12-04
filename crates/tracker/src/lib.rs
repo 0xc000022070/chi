@@ -1072,10 +1072,16 @@ impl Tracker {
     }
 
     pub async fn pulse(&self, ctx: &Ctx) -> Result<String, Failure> {
-        let (org_id, user) = (ctx.org_id, ctx.user_id);
+        let (org_id, user, seen) = (ctx.org_id, ctx.user_id, store::seen(viewer(ctx)));
         let unread: i64 = self
             .db
-            .call(move |conn| conn.query_row("SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL AND snoozed_until <= unixepoch()", (org_id, user), |row| row.get(0)))
+            .call(move |conn| {
+                conn.query_row(
+                    &format!("SELECT count(*) FROM notifications WHERE org_id = ?1 AND user_id = ?2 AND read_at IS NULL AND snoozed_until <= unixepoch() AND {seen}"),
+                    (org_id, user),
+                    |row| row.get(0),
+                )
+            })
             .await?;
         Ok(if unread == 0 {
             String::new()

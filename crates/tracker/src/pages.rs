@@ -496,10 +496,10 @@ async fn inbox(
     Extension(ctx): Extension<Ctx>,
     Query(query): Query<InboxQuery>,
 ) -> Result<Html<String>, Failure> {
-    let (org_id, user, unread) = (ctx.org_id, ctx.user_id, query.all.is_none());
+    let (org_id, user, unread, viewer) = (ctx.org_id, ctx.user_id, query.all.is_none(), crate::viewer(&ctx));
     let (items, muted) = tracker
         .db
-        .call(move |conn| Ok((store::notifications(conn, org_id, user, unread, 200)?, store::muted(conn, org_id, user)?)))
+        .call(move |conn| Ok((store::notifications(conn, org_id, user, viewer, unread, 200)?, store::muted(conn, org_id, user)?)))
         .await?;
     let who = tracker.people(org_id).await?;
     Ok(org_page(
@@ -917,7 +917,7 @@ impl Tracker {
                 .unwrap_or_default(),
         };
         found.extend(issues.iter().map(|i| json!({ "title": format!("{} {}", i.identifier(), i.title), "url": format!("issues/{}", i.identifier()), "hint": crate::ui::status_name(&i.status) })));
-        let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
+        let (org_id, viewer) = (ctx.org_id, crate::viewer(ctx));
         let words = text.clone();
         let (projects, docs) = self
             .db

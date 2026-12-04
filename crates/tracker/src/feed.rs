@@ -189,7 +189,12 @@ impl Tracker {
         }
         params.extend(filter.params.iter().cloned());
         params.push(Value::from(limit));
-        let hidden = if scope == "projects" { format!(" AND p.id NOT IN {}", crate::store::hidden(crate::viewer(ctx))) } else { String::new() };
+        let viewer = crate::viewer(ctx);
+        let hidden = match scope {
+            "projects" => format!(" AND p.id NOT IN {}", crate::store::hidden(viewer)),
+            "inbox" => format!(" AND {}", crate::store::seen(viewer)),
+            _ => String::new(),
+        };
         let sql = format!("{sql}{hidden} AND {} ORDER BY 5 DESC LIMIT ?", filter.condition());
         let rows = self.rows(sql, params).await?;
         Ok(rows.into_iter().map(|row| row_item(scope, row, &who)).collect())

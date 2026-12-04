@@ -137,10 +137,10 @@ pub fn routes() -> Router<Tracker> {
 
 type Loaded = (Vec<Initiative>, Vec<(i64, i64)>, Vec<Plan>);
 
-async fn load(tracker: &Tracker, org_id: i64) -> Result<Loaded, Failure> {
+async fn load(tracker: &Tracker, org_id: i64, viewer: i64) -> Result<Loaded, Failure> {
     tracker
         .db
-        .call(move |conn| Ok((initiatives(conn, org_id)?, links(conn, org_id)?, plans::plans(conn, org_id)?)))
+        .call(move |conn| Ok((initiatives(conn, org_id)?, links(conn, org_id)?, plans::plans(conn, org_id, viewer)?)))
         .await
 }
 
@@ -156,7 +156,7 @@ fn fields(initiative: Option<&Initiative>, who: &crate::People) -> Markup {
 }
 
 async fn list(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Html<String>, Failure> {
-    let (all, links, plans) = load(&tracker, ctx.org_id).await?;
+    let (all, links, plans) = load(&tracker, ctx.org_id, crate::viewer(&ctx)).await?;
     let who = tracker.people(ctx.org_id).await?;
     let can = ctx.role >= Role::Maintainer;
     Ok(org_page(
@@ -232,7 +232,7 @@ async fn change_plans(State(tracker): State<Tracker>, Extension(ctx): Extension<
 }
 
 async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Path(id): Path<i64>) -> Result<Html<String>, Failure> {
-    let (all, links, plans) = load(&tracker, ctx.org_id).await?;
+    let (all, links, plans) = load(&tracker, ctx.org_id, crate::viewer(&ctx)).await?;
     let n = all.into_iter().find(|n| n.id == id).ok_or_else(Failure::not_found)?;
     let who = tracker.people(ctx.org_id).await?;
     let can = ctx.role >= Role::Maintainer;

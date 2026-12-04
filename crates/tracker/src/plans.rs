@@ -72,9 +72,9 @@ pub struct PlanFields {
 
 const SELECT: &str = "SELECT pl.id, pl.name, pl.summary, pl.description, pl.status, pl.priority, pl.health, pl.lead,
    coalesce(t.prefix, ''), pl.start_date, pl.target_date,
-   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.status NOT IN ('cancelled', 'duplicate')),
-   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.status IN ('in_progress', 'in_review')),
-   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.status = 'done')
+   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.project_id NOT IN {hidden} AND x.status NOT IN ('cancelled', 'duplicate')),
+   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.project_id NOT IN {hidden} AND x.status IN ('in_progress', 'in_review')),
+   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.project_id NOT IN {hidden} AND x.status = 'done')
  FROM plans pl LEFT JOIN projects t ON t.id = pl.team_id";
 
 fn row(row: &rusqlite::Row) -> Result<Plan> {
@@ -96,16 +96,17 @@ fn row(row: &rusqlite::Row) -> Result<Plan> {
     })
 }
 
-pub fn plans(conn: &Connection, org_id: i64) -> Result<Vec<Plan>> {
-    conn.prepare(&format!(
-        "{SELECT} WHERE pl.org_id = ?1 ORDER BY pl.status IN ('completed', 'canceled'), pl.priority = 0, pl.priority, pl.name"
-    ))?
+pub fn plans(conn: &Connection, org_id: i64, viewer: i64) -> Result<Vec<Plan>> {
+    conn.prepare(
+        &format!("{SELECT} WHERE pl.org_id = ?1 ORDER BY pl.status IN ('completed', 'canceled'), pl.priority = 0, pl.priority, pl.name")
+            .replace("{hidden}", &crate::store::hidden(viewer)),
+    )?
     .query_map([org_id], row)?
     .collect()
 }
 
-pub fn plan(conn: &Connection, org_id: i64, id: i64) -> Result<Option<Plan>> {
-    conn.query_row(&format!("{SELECT} WHERE pl.org_id = ?1 AND pl.id = ?2"), (org_id, id), row)
+pub fn plan(conn: &Connection, org_id: i64, id: i64, viewer: i64) -> Result<Option<Plan>> {
+    conn.query_row(&format!("{SELECT} WHERE pl.org_id = ?1 AND pl.id = ?2").replace("{hidden}", &crate::store::hidden(viewer)), (org_id, id), row)
         .optional()
 }
 
@@ -199,12 +200,13 @@ pub struct Milestone {
     pub done: i64,
 }
 
-pub fn milestones(conn: &Connection, plan_id: i64) -> Result<Vec<Milestone>> {
+pub fn milestones(conn: &Connection, plan_id: i64, viewer: i64) -> Result<Vec<Milestone>> {
     conn.prepare(
-        "SELECT m.id, m.name, m.target_date,
-           (SELECT count(*) FROM issues x WHERE x.plan_milestone_id = m.id AND x.status NOT IN ('cancelled', 'duplicate')),
-           (SELECT count(*) FROM issues x WHERE x.plan_milestone_id = m.id AND x.status = 'done')
-         FROM plan_milestones m WHERE m.plan_id = ?1 ORDER BY m.target_date = '', m.target_date, m.id",
+        &"SELECT m.id, m.name, m.target_date,
+           (SELECT count(*) FROM issues x WHERE x.plan_milestone_id = m.id AND x.project_id NOT IN {hidden} AND x.status NOT IN ('cancelled', 'duplicate')),
+           (SELECT count(*) FROM issues x WHERE x.plan_milestone_id = m.id AND x.project_id NOT IN {hidden} AND x.status = 'done')
+         FROM plan_milestones m WHERE m.plan_id = ?1 ORDER BY m.target_date = '', m.target_date, m.id"
+            .replace("{hidden}", &crate::store::hidden(viewer)),
     )?
     .query_map([plan_id], |row| {
         Ok(Milestone { id: row.get(0)?, name: row.get(1)?, target_date: row.get(2)?, total: row.get(3)?, done: row.get(4)? })

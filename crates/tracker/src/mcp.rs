@@ -496,7 +496,7 @@ impl Tracker {
         args: &Value,
         who: &People,
     ) -> Result<Option<Value>, Failure> {
-        let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
+        let (org_id, viewer) = (ctx.org_id, crate::viewer(ctx));
         Ok(Some(match name {
             "list_projects" => {
                 let projects = self
@@ -556,7 +556,7 @@ impl Tracker {
         project: String,
         who: &People,
     ) -> Result<Value, Failure> {
-        let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
+        let (org_id, viewer) = (ctx.org_id, crate::viewer(ctx));
         let found = self
             .db
             .call(move |conn| {
@@ -698,10 +698,10 @@ impl Tracker {
                 views.iter().map(|v| json!({ "id": v.id, "name": v.name, "query": v.query, "layout": v.layout, "shared": v.shared, "owner": handle(who, Some(v.owner)) })).collect()
             }
             "list_notifications" => {
-                let (unread, limit) = (args["unread"] != false, limit(args));
+                let (unread, limit, viewer) = (args["unread"] != false, limit(args), crate::viewer(ctx));
                 let items = self
                     .db
-                    .call(move |conn| store::notifications(conn, org_id, user, unread, limit))
+                    .call(move |conn| store::notifications(conn, org_id, user, viewer, unread, limit))
                     .await?;
                 items
                     .iter()
