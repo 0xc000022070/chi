@@ -4,7 +4,7 @@ use axum::{
     Extension, Router,
     extract::{Query, State},
     http::StatusCode,
-    response::Html,
+    response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use maud::{Markup, PreEscaped, html};
@@ -298,7 +298,10 @@ async fn activity(
 async fn home(
     State(apps): State<Apps>,
     Extension(ctx): Extension<Ctx>,
-) -> Result<Html<String>, Failure> {
+) -> Result<Response, Failure> {
+    if ctx.space == "tracker" {
+        return Ok(Redirect::to(&ctx.href("/my-issues")).into_response());
+    }
     let mut tiles = Vec::new();
     for (name, q, alarming) in TILES {
         let n = apps.search(&ctx, q, 100).await?.total();
@@ -327,6 +330,20 @@ async fn home(
         "home",
         html! {
             h1 data-live="issues inbox builds agents" { "home" }
+            @if ctx.space == "all" {
+                div.tiles {
+                    @for (space, name, what) in [
+                        ("tracker", "Tracker", "Only planning, like Linear: inbox, my issues, teams with triage and cycles, projects, initiatives, views and docs."),
+                        ("ops", "Ops", "Only operations: bugs, builds, runs, agents and devices."),
+                    ] {
+                        form.tile method="post" action="space" {
+                            input type="hidden" name="space" value=(space);
+                            b { (name) } span.dim { (what) }
+                            button { "Switch to " (name) }
+                        }
+                    }
+                }
+            }
             div.tiles {
                 @for (name, q, hot, n) in &tiles {
                     a.tile.hot[*hot] href=(search_href(q, "")) {
@@ -349,7 +366,8 @@ async fn home(
             (feed(&recent))
             p { a href="activity" { "all activity" } }
         },
-    ))
+    )
+    .into_response())
 }
 
 #[cfg(test)]

@@ -105,6 +105,13 @@ button.ignored{color:var(--warn);background:var(--warn-bg);border-color:var(--wa
 button.open{color:var(--bad);background:var(--bad-bg);border-color:var(--bad)}
 dialog{width:min(480px,calc(100% - 32px));padding:24px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 dialog::backdrop{background:rgb(0 0 0/.5)}
+dialog.compose,dialog.peek{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);padding:16px 20px}dialog.compose h1{font-size:13px;margin:0 0 8px}
+#create textarea{width:100%;border:0;background:none;resize:vertical}#create .actions{display:flex;justify-content:flex-end;align-items:center;gap:12px;border-top:1px solid var(--line);padding-top:12px}
+.chip.breached,dd.breached{color:var(--bad);border-color:var(--bad)}
+.milestone{display:grid;grid-template-columns:1fr auto 64px auto;gap:8px;align-items:center;margin:4px 0;font-size:13px}
+label:has(>input[type=checkbox]){display:flex;align-items:center;gap:8px}label>input[type=checkbox]{flex:none;width:16px;height:16px;margin:0}
+form.settings select{width:auto}
+button.link{height:auto;padding:0 4px;border:0;background:none;color:var(--muted)}
 dialog h2{margin-top:0}
 dialog .actions{margin:8px 0 0}
 h2+.dim{margin-top:-4px}
@@ -169,6 +176,73 @@ main:has(.board){max-width:none}
 #palette a{display:block;padding:10px 16px;text-decoration:none}#palette a[aria-selected]{background:var(--surface)}
 #palette div{max-height:50vh;overflow-y:auto}
 @media(max-width:600px){.split{grid-template-columns:1fr}nav{flex-wrap:wrap;height:auto;padding:6px 16px;overflow:visible}nav::after{content:'';order:1;flex-basis:100%}nav>a{order:2;padding:0 12px 0 0}nav>a:hover{background:none}dd:last-child{margin-bottom:0}main{padding-top:24px}h1{font-size:24px}form.stack{max-width:none}form.stack button{width:100%}dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:12px}}
+#drawer .head{display:flex;align-items:center;gap:4px;margin-bottom:8px}
+#drawer .head .org{flex:1;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#drawer .head button,#drawer .head .compose{flex:0 0 auto;width:32px;height:32px;padding:0;justify-content:center;border:0;border-radius:6px;background:none;color:var(--muted);font-size:18px}
+#drawer .head button:hover,#drawer .head .compose:hover{background:var(--surface);color:var(--ink)}
+#drawer .count{margin-left:auto;font-size:12px;font-weight:500;color:var(--muted)}
+#drawer details summary{min-height:32px;padding:0 12px;font-weight:500;color:var(--ink);border-radius:6px}
+#drawer details summary:hover{background:var(--surface)}
+#drawer details a{padding-left:28px}
+#drawer .space label{margin:0}#drawer .space select{height:36px;width:100%;font-size:14px}
+#drawer #pin button{height:36px;font-size:14px}
+body.tracker{--accent:#5e6ad2;--link:#9aa2ff}
+body.tracker button.primary{background:#5e6ad2;border-color:#5e6ad2}
+body.tracker button.primary:hover{background:#4f5ac0;border-color:#4f5ac0}
+body.tracker #status{display:none}
+.issues{margin:0 -12px}
+.group{display:flex;align-items:center;gap:8px;margin:8px 0 0;padding:8px 12px;font-size:13px;font-weight:500;background:var(--surface);border-radius:4px}
+.line{position:relative;display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-bottom:1px solid var(--line);font-size:14px;color:var(--ink);text-decoration:none}
+.line:hover,.line.at{background:var(--surface)}
+.line .id{width:64px;flex:none;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.line .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);text-decoration:none}
+.line a.title::after{content:'';position:absolute;inset:0}
+.line input{position:relative;z-index:1;width:14px;height:14px;margin:0}
+.line .meta{display:flex;gap:6px;flex:none;overflow:hidden}
+.line .when{width:72px;flex:none;text-align:right;color:var(--muted);font-size:12px}
+.icon{flex:none;color:var(--muted)}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border:1px solid var(--line);border-radius:11px;font-size:12px;color:var(--muted);white-space:nowrap}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.avatar{display:inline-grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:9px;font-weight:600}
+.avatar.none{background:none;border:1px dashed var(--muted)}
+.bulk{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:2;display:flex;gap:8px;align-items:center;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);box-shadow:0 8px 24px #0006}
+.bulk[hidden]{display:none}.bulk output{white-space:nowrap}.bulk select,.bulk button{height:32px;font-size:13px}
+.head{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:12px}.head h1,.head h2{margin:0}
+.links{display:flex;gap:4px;align-items:center}.links a{padding:4px 10px;border-radius:6px;color:var(--muted);text-decoration:none;font-size:13px}.links a[aria-current]{background:var(--surface);color:var(--ink)}
+main .links a.button,main .head a.button{margin:0;padding:4px 12px;background:var(--accent);border-color:var(--accent);color:#fff}
+.toolbar{display:flex;align-items:center;gap:12px;margin-bottom:8px}.toolbar .tabs{flex:1;margin-bottom:0}
+details.display{position:relative}details.display summary{cursor:pointer;padding:4px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;list-style:none}
+details.display form{position:absolute;right:0;top:32px;z-index:2;display:grid;gap:8px;width:240px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+details.display select{width:100%;height:32px;font-size:13px}
+.meter{display:inline-block;width:60px;height:6px;border-radius:3px;background:var(--line);vertical-align:middle;overflow:hidden}.meter i{display:block;height:100%;background:var(--accent)}
+.health{display:inline-flex;align-items:center;gap:6px;font-size:13px}.health i{width:8px;height:8px;border-radius:50%;background:var(--muted)}.health.good i{background:#4cb782}.health.warn i{background:#f2c94c}.health.bad i{background:#eb5757}
+.table .thead,.table .trow{display:grid;grid-template-columns:minmax(0,3fr) 1fr 60px 100px 100px 120px;gap:12px;align-items:center;min-height:44px;padding:0 12px;border-bottom:1px solid var(--line)}
+.table .insight{grid-template-columns:minmax(0,2fr) 1fr 1fr}.table .customers{grid-template-columns:minmax(0,2fr) 1fr 1fr 90px 90px}
+.table .thead{min-height:32px;font-size:12px;color:var(--muted)}.table .trow{color:var(--ink);text-decoration:none;font-size:14px}.table .trow:hover{background:var(--surface)}
+.table .trow>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stats{display:flex;gap:32px;margin:12px 0}.stats div{display:grid;gap:2px}.stats strong{font-size:20px}
+.burnup{display:block;width:100%;max-width:720px;height:auto;margin:8px 0 24px;color:var(--ink)}
+.triage{display:flex;align-items:center;gap:8px}.triage .line{flex:1}
+form.plan input.big{width:100%;padding:4px 0;border:0;background:none;font-size:24px;font-weight:600}form.plan fieldset{margin:0;padding:0;border:0}
+.props{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.props label{display:grid;gap:2px;font-size:12px;color:var(--muted)}.props select,.props input{height:32px;font-size:13px}
+.empty{padding:48px 0;text-align:center;color:var(--muted)}
+@media(max-width:600px){.line .meta,.line .when,.table .thead{display:none}.table .trow{grid-template-columns:1fr auto}.table .trow>span:not(:first-child):not(:last-child){display:none}.table .trow.insight{grid-template-columns:minmax(0,1fr) auto auto}.table .trow.insight>span:not(:first-child){display:block}.toolbar{flex-wrap:wrap}.toolbar .tabs{flex-basis:100%}
+.head{flex-wrap:wrap;gap:8px}.head .links{max-width:100%;overflow-x:auto;white-space:nowrap}
+.bulk{left:8px;right:8px;transform:none;overflow-x:auto}.bulk>*{flex:none}
+.milestone{grid-template-columns:1fr auto auto}.milestone>:nth-child(3){display:none}}
+@media(min-width:900px){
+body.tracker,body.ops,body.all{padding-left:244px}
+body.tracker>nav,body.ops>nav,body.all>nav{display:none}
+#drawer{width:244px;transform:none;visibility:visible;padding:10px 8px 24px;background:var(--bg)}
+#scrim{display:none}
+#drawer a,#drawer [aria-disabled]{height:30px;font-size:14px;padding:0 10px}
+#drawer h3{margin:16px 10px 2px;font-size:12px;text-transform:none;letter-spacing:0}
+#drawer form{margin:12px 10px 0}
+#status{left:244px}
+body.tracker main{max-width:none;padding:20px 28px 64px}
+body.tracker{font-size:14px}
+body.tracker h1{font-size:22px}
+}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}.run .track{animation:none}.lane{overflow-x:auto}}
 ";
 
@@ -198,17 +272,27 @@ function pick(d){const a=[...plist.children],i=a.findIndex(x=>x.hasAttribute('ar
 async function find(){const q=pin.value.trim(),n=++pseq;const r=await fetch('search.json?q='+encodeURIComponent(q)).then(r=>r.ok?r.json():[]).catch(()=>[]);if(n!==pseq)return;plist.replaceChildren(...r.map(x=>{const a=document.createElement('a');a.href=x.url;a.textContent=x.title;if(x.hint){const s=document.createElement('span');s.className='dim';s.textContent=' '+x.hint;a.append(s)}return a}));if(q){const a=document.createElement('a');a.href='search?q='+encodeURIComponent(q);a.textContent='search everywhere for “'+q+'”';plist.append(a)}pick(1)}
 pin.addEventListener('input',find);pin.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();pick(e.key==='ArrowDown'?1:-1)}else if(e.key==='Enter'){e.preventDefault();const a=plist.querySelector('[aria-selected]');if(a)location=a.href}});
 function palette(){pin.value='';pal.showModal();find()}
-const go={h:'.',l:'activity',f:'search',i:'issues',p:'projects',d:'docs',n:'inbox',e:'bugs',b:'builds',a:'agents',s:'settings',m:'issues?q=assignee:me'};let g=0;
+const tk=(location.pathname.match(/\/(?:team\/|issues\/)([A-Za-z0-9]+)/)||[])[1];const go=document.body.classList.contains('tracker')?{i:'inbox',m:'my-issues',p:'plans',v:'views',...(tk?{c:'team/'+tk.toUpperCase()+'/cycles',v:'team/'+tk.toUpperCase()+'/cycles/current'}:{}),d:'docs',s:'settings',e:'issues?q=-status:triage',a:'issues?q=status:todo,in_progress,in_review',b:'issues?q=status:backlog',t:'projects'}:{h:'.',l:'activity',f:'search',i:'issues',p:'plans',d:'docs',n:'inbox',e:'bugs',b:'builds',a:'agents',s:'settings',m:'my-issues'};let g=0;
 const root=document.documentElement,menu=document.getElementById('menu'),drawer=document.getElementById('drawer');
 function side(o){root.classList.toggle('menu',o);menu.setAttribute('aria-expanded',o);if(o)drawer.querySelector('a').focus()}
 menu.onclick=()=>side(!root.classList.contains('menu'));document.getElementById('scrim').onclick=()=>side(false);
-for(const a of drawer.querySelectorAll('a'))if(a.pathname===location.pathname&&a.search===location.search)a.setAttribute('aria-current','page');
+function mark(){for(const a of drawer.querySelectorAll('a'))if(a.pathname===location.pathname&&a.search===location.search)a.setAttribute('aria-current','page')}mark();
+document.getElementById('find').onclick=palette;
+const tm=document.getElementById('teams'),nk='chi-nav '+document.baseURI;
+function nav(n){const u=document.getElementById('unread');if(u)u.textContent=n.unread||'';if(!tm)return;tm.replaceChildren(...n.teams.map(t=>{const d=document.createElement('details'),s=document.createElement('summary');d.open=localStorage.getItem('team '+t.key)!=='0';d.ontoggle=()=>localStorage.setItem('team '+t.key,d.open?1:0);s.textContent=t.name;d.append(s);for(const[h,name,n]of t.links){const a=document.createElement('a');a.href=h;a.textContent=name;if(n){const b=document.createElement('b');b.className='count';b.textContent=n;a.append(b)}d.append(a)}return d}));mark()}
+try{nav(JSON.parse(sessionStorage.getItem(nk)))}catch{}fetch('nav.json').then(r=>r.ok?r.json():null).then(n=>{if(n){sessionStorage.setItem(nk,JSON.stringify(n));nav(n)}}).catch(()=>{});
 document.getElementById('pin').onsubmit=e=>{const f=e.target.elements;f.name.value=document.title.replace(/ · chi$/,'');f.url.value=(location.pathname+location.search).slice(new URL(document.baseURI).pathname.length)||'.'};
+const cmp=document.createElement('dialog');cmp.className='compose';cmp.setAttribute('aria-label','New issue');document.body.append(cmp);
+async function compose(h){const r=await fetch(h).catch(()=>null);const f=r?.ok&&new DOMParser().parseFromString(await r.text(),'text/html').getElementById('create');if(!f){location=h;return}cmp.replaceChildren(f);cmp.showModal();const el=f.elements,m=el.namedItem('more');el.title.focus();
+f.onsubmit=async e=>{if(!m?.checked)return;e.preventDefault();const r=await fetch('issues?more=1',{method:'POST',body:new URLSearchParams(new FormData(f))});const p=f.querySelector('.actions output')||f.querySelector('.actions').appendChild(document.createElement('output'));if(r.ok){p.textContent='Created '+el.title.value;el.title.value='';el.description.value='';el.title.focus()}else p.textContent='Could not create the issue ('+r.status+')'}}
+addEventListener('change',async e=>{const t=e.target;if(t.name!=='project'||!t.closest('#create'))return;const s=t.form.elements.namedItem('status'),r=await fetch('issues/new?project='+encodeURIComponent(t.value)).catch(()=>null);const n=r?.ok&&new DOMParser().parseFromString(await r.text(),'text/html').querySelector('#create select[name=status]');if(!n||!s)return;n.value=s.value;s.replaceWith(n)});
+addEventListener('click',e=>{const a=e.target.closest('a[href^="issues/new"]');if(!a||e.button||e.metaKey||e.ctrlKey||e.shiftKey||a.closest('#create'))return;e.preventDefault();compose(a.getAttribute('href'))});
 addEventListener('keydown',e=>{if(e.key==='Escape'&&root.classList.contains('menu')){side(false);return}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();palette();return}
+if((e.metaKey||e.ctrlKey)&&e.shiftKey){const t=document.querySelector('[data-key="mod+'+CSS.escape(e.key.toUpperCase())+'"]');if(t){e.preventDefault();t.focus();return}}
 if(e.metaKey||e.ctrlKey||e.altKey||e.target.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]'))return;
 if(g&&go[e.key]){location=go[e.key];g=0;return}g=e.key==='g'?Date.now():0;if(g)return;
 const t=document.querySelector('[data-key="'+CSS.escape(e.key)+'"]');if(t){e.preventDefault();t.matches('input,select,textarea')?t.focus():t.click();return}
-if(e.key==='/'){const s=document.querySelector('main input[type=search]');if(s){e.preventDefault();s.focus()}}else if(e.key==='c'){location='issues/new'}else if(e.key==='?'){document.getElementById('keys').showModal()}})"#;
+if(e.key==='/'){const s=document.querySelector('main input[type=search]');if(s){e.preventDefault();s.focus()}}else if(e.key==='c'){compose('issues/new')}else if(e.key==='?'){document.getElementById('keys').showModal()}})"#;
 
 pub const REPO_KINDS: [(&str, &str); 5] = [
     ("backend", ">_"),
@@ -229,7 +313,14 @@ pub fn glyph(text: &str) -> Markup {
     html! { span.glyph aria-hidden="true" { (text) } }
 }
 
-fn frame(title: &str, base: &str, nav: Markup, body: Markup, tail: Markup) -> Html<String> {
+fn frame(
+    title: &str,
+    base: &str,
+    space: &str,
+    nav: Markup,
+    body: Markup,
+    tail: Markup,
+) -> Html<String> {
     Html(
         html! {
             (DOCTYPE)
@@ -246,7 +337,7 @@ fn frame(title: &str, base: &str, nav: Markup, body: Markup, tail: Markup) -> Ht
                     title { (title) " · chi" }
                     style { (PreEscaped(CSS)) }
                 }
-                body {
+                body class=(space) {
                     nav { (nav) }
                     aside #get-app {
                         span { "chi has an Android app" }
@@ -270,92 +361,168 @@ pub fn hub_page(title: &str, signed_in: bool, body: Markup) -> Html<String> {
     frame(
         title,
         "/",
+        "",
         html! { b { a href="/" { "chi" } } @if signed_in { (logout()) } },
         body,
         html! {},
     )
 }
 
-const TABS: [(&str, &str, &str); 4] = [
-    (".", "[^]", "home"),
-    ("activity", "[:]", "activity"),
-    ("inbox", "[@]", "inbox"),
-    ("search", "[?]", "search"),
+pub const SPACES: [(&str, &str); 3] = [
+    ("tracker", "Tracker"),
+    ("ops", "Ops"),
+    ("all", "Everything"),
 ];
 
-type Links = &'static [(&'static str, &'static str, &'static str)];
+type Links = &'static [(&'static str, &'static str)];
 
-const DRAWER: [(&str, Links); 4] = [
-    ("you", &TABS),
-    (
-        "work",
-        &[
-            ("issues", "[=]", "issues"),
-            ("issues?q=assignee:me%20is:open", "[=]", "my issues"),
-            ("projects", "[>]", "projects"),
-            ("docs", "[/]", "docs"),
-            ("views", "[=]", "views"),
-        ],
-    ),
-    (
-        "ops",
-        &[
-            ("bugs", "[!]", "bugs"),
-            ("builds", "[#]", "builds"),
-            ("runs", "[>]", "runs"),
-            ("agents", "[*]", "agents"),
-            ("devices", "[o]", "devices"),
-        ],
-    ),
-    (
-        "org",
-        &[
-            ("labels", "[~]", "labels"),
-            ("templates", "[~]", "templates"),
-            ("settings", "[~]", "settings"),
-            ("setup", "[~]", "setup"),
-        ],
-    ),
+const YOU: Links = &[
+    (".", "Home"),
+    ("activity", "Activity"),
+    ("inbox", "Inbox"),
+    ("search", "Search"),
 ];
+const WORK: Links = &[
+    ("my-issues", "My issues"),
+    ("issues", "All issues"),
+    ("plans", "Projects"),
+    ("initiatives", "Initiatives"),
+    ("pulse", "Pulse"),
+    ("insights", "Insights"),
+    ("customers", "Customers"),
+    ("projects", "Teams"),
+    ("views", "Views"),
+    ("docs", "Docs"),
+];
+const OPS: Links = &[
+    ("bugs", "Bugs"),
+    ("builds", "Builds"),
+    ("runs", "Runs"),
+    ("agents", "Agents"),
+    ("devices", "Devices"),
+];
+const ORG: Links = &[
+    ("labels", "Labels"),
+    ("templates", "Templates"),
+    ("settings", "Settings"),
+    ("setup", "Setup"),
+];
+
+fn sections(space: &str) -> Vec<(&'static str, Links)> {
+    match space {
+        "tracker" => vec![
+            ("", &[("inbox", "Inbox"), ("my-issues", "My issues")]),
+            (
+                "Workspace",
+                &[
+                    ("plans", "Projects"),
+                    ("initiatives", "Initiatives"),
+                    ("pulse", "Pulse"),
+                    ("insights", "Insights"),
+                    ("customers", "Customers"),
+                    ("views", "Views"),
+                    ("docs", "Docs"),
+                    ("projects", "Teams"),
+                ],
+            ),
+        ],
+        "ops" => vec![("", &YOU[..2]), ("Ops", OPS)],
+        _ => vec![("You", YOU), ("Work", WORK), ("Ops", OPS)],
+    }
+}
+
+fn tabs(space: &str) -> Links {
+    match space {
+        "tracker" => &[
+            ("inbox", "Inbox"),
+            ("my-issues", "My issues"),
+            ("plans", "Projects"),
+        ],
+        _ => YOU,
+    }
+}
+
+fn link(ctx: &Ctx, href: &str, name: &str) -> Markup {
+    html! {
+        @if href == "setup" && ctx.role < Role::Owner {
+            span aria-disabled="true" title="owners only" { (name) " (owners only)" }
+        } @else {
+            a href=(href) { (name) @if href == "inbox" { b.count #unread {} } }
+        }
+    }
+}
 
 pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
     frame(
         title,
         &ctx.href("/"),
+        ctx.space,
         html! {
             button #menu type="button" aria-label="menu" aria-controls="drawer" aria-expanded="false" { i {} i {} i {} }
             b { a href="/" { (ctx.org_name) } }
-            @for (href, glyph_text, name) in TABS { a href=(href) { (glyph(glyph_text)) (name) } }
+            @for (href, name) in tabs(ctx.space) { a href=(href) { (name) } }
         },
         body,
         html! {
             div #scrim {}
             aside #drawer aria-label="menu" {
-                @for (section, links) in DRAWER {
-                    h3 { (section) }
-                    @for (href, glyph_text, name) in links {
-                        @if *href == "setup" && ctx.role < Role::Owner {
-                            span aria-disabled="true" title="owners only" { (glyph(glyph_text)) (name) " (owners only)" }
-                        } @else {
-                            a href=(href) { (glyph(glyph_text)) (name) }
+                div.head {
+                    a.org href="/" title="switch workspace" { (ctx.org_name) }
+                    button #find type="button" aria-label="search" title="Search (Ctrl K)" { "⌕" }
+                    a.compose href="issues/new" aria-label="new issue" title="New issue (c)" { "+" }
+                }
+                @for (section, links) in sections(ctx.space) {
+                    @if !section.is_empty() { h3 { (section) } }
+                    @for (href, name) in links { (link(ctx, href, name)) }
+                }
+                @if !ctx.pins.is_empty() {
+                    h3 { "Favorites" }
+                    @for pin in &ctx.pins { a href=(pin.url) { (pin.name) } }
+                }
+                @if ctx.space != "ops" {
+                    h3 { "Your teams" }
+                    div #teams {}
+                }
+                h3 { "Org" }
+                @for (href, name) in ORG { (link(ctx, href, name)) }
+                form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button { "Add page to favorites" } }
+                form.space method="post" action="space" {
+                    label { "Space "
+                        select name="space" onchange="this.form.submit()" {
+                            @for (name, label) in SPACES { option value=(name) selected[ctx.space == name] { (label) } }
                         }
                     }
+                    noscript { button { "switch" } }
                 }
-                form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button { "pin this page" } }
                 (logout())
             }
             div #tip hidden {}
             footer #status aria-live="polite" {}
-            dialog #palette aria-label="Go to" { form method="dialog" { input type="search" placeholder="Jump to an issue, project, doc or page" aria-label="Search"; } div role="listbox" {} }
+            dialog #palette aria-label="Go to" { form method="dialog" { input type="search" placeholder="Type a command or search issues, projects, docs" aria-label="Search"; } div role="listbox" {} }
             dialog #keys {
-                h2 { "Keyboard" }
+                h2 { "Keyboard shortcuts" }
                 dl {
-                    dt { kbd { "Ctrl K" } } dd { "jump anywhere" }
+                    dt { kbd { "Ctrl K" } } dd { "command menu" }
                     dt { kbd { "c" } } dd { "new issue" }
-                    dt { kbd { "/" } } dd { "search this page" }
-                    dt { kbd { "g" } " then " kbd { "h l f" } } dd { "home, activity, search" }
-                    dt { kbd { "g" } " then " kbd { "i p d n e b a s m" } } dd { "issues, projects, docs, inbox, errors, builds, agents, settings, my issues" }
-                    dt { kbd { "s p a e" } } dd { "on an issue: status, priority, assignee, edit" }
+                    dt { kbd { "/" } } dd { "search or filter this page" }
+                    dt { kbd { "j" } " " kbd { "k" } } dd { "move down or up a list" }
+                    dt { kbd { "x" } } dd { "select the focused issue" }
+                    dt { kbd { "Enter" } } dd { "open the focused issue" }
+                    dt { kbd { "s p a l" } } dd { "status, priority, assignee, labels of the open or selected issues" }
+                    dt { kbd { "Shift P" } " " kbd { "Shift C" } } dd { "project, cycle of the open, focused or selected issues" }
+                    dt { kbd { "Shift M" } " " kbd { "Shift E" } " " kbd { "Shift D" } " " kbd { "Shift S" } } dd { "project milestone, estimate, due date, subscribe on the open issue" }
+                    dt { kbd { "i" } " " kbd { "r" } } dd { "assign the open issue to yourself, rename it" }
+                    dt { kbd { "Space" } } dd { "peek at the focused issue" }
+                    dt { kbd { "Ctrl Shift P" } " " kbd { "Ctrl Shift M" } } dd { "parent, team of the open issue" }
+                    dt { kbd { "e" } } dd { "edit the open issue" }
+                    @if ctx.space == "tracker" {
+                        dt { kbd { "g" } " then " kbd { "i m p v d s" } } dd { "inbox, my issues, projects, views, docs, settings" }
+                        dt { kbd { "g" } " then " kbd { "c v" } } dd { "cycles, current cycle of the team you are in" }
+                        dt { kbd { "g" } " then " kbd { "e a b" } } dd { "all, active and backlog issues" }
+                    } @else {
+                        dt { kbd { "g" } " then " kbd { "h l f" } } dd { "home, activity, search" }
+                        dt { kbd { "g" } " then " kbd { "i p d n e b a s m" } } dd { "issues, projects, docs, inbox, errors, builds, agents, settings, my issues" }
+                    }
                 }
                 form method="dialog" { button { "close" } }
             }

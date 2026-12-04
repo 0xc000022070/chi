@@ -120,6 +120,7 @@ impl Shell {
         let org_side = Router::new()
             .route("/pins", post(pin))
             .route("/pins/{id}/delete", post(unpin))
+            .route("/space", post(set_space))
             .route("/settings", get(settings))
             .route("/settings/members", post(save_member))
             .route("/settings/invites", post(create_invite))
@@ -238,14 +239,18 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
             let Some(org) = store::org_by_slug(conn, &slug)? else {
                 return Ok(None);
             };
-            let role = match &who {
-                Some(user) => store::role_in(conn, user, org.id)?,
-                None => None,
+            let (role, space, pins) = match &who {
+                Some(user) => (
+                    store::role_in(conn, user, org.id)?,
+                    store::space(conn, user.user_id, org.id)?,
+                    store::pins(conn, user.user_id, org.id)?,
+                ),
+                None => (None, "all", Vec::new()),
             };
-            Ok(Some((org, role)))
+            Ok(Some((org, role, space, pins)))
         })
         .await;
-    let (org, role) = match found {
+    let (org, role, space, pins) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return Failure::not_found().into_response(),
         Err(failure) => return failure.into_response(),
@@ -265,6 +270,8 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
         user_id: user.user_id,
         email: user.email,
         role,
+        space,
+        pins,
     });
     next.run(req).await
 }
@@ -339,6 +346,33 @@ async fn unpin(
             conn.execute(
                 "DELETE FROM pins WHERE id = ?1 AND org_id = ?2 AND user_id = ?3",
                 (id, org_id, user_id),
+            )
+        })
+        .await?;
+    Ok(Redirect::to(&ctx.href("/")))
+}
+
+#[derive(Deserialize)]
+struct SpaceForm {
+    space: String,
+}
+
+async fn set_space(
+    State(shell): State<Shell>,
+    Extension(ctx): Extension<Ctx>,
+    Form(form): Form<SpaceForm>,
+) -> Result<Redirect, Failure> {
+    if !crate::ui::SPACES.iter().any(|(name, _)| *name == form.space) {
+        return Err(Failure::bad_request("pick tracker, ops or all"));
+    }
+    let (org_id, user_id) = (ctx.org_id, ctx.user_id);
+    shell
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO spaces (user_id, org_id, space) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (user_id, org_id) DO UPDATE SET space = excluded.space",
+                (user_id, org_id, &form.space),
             )
         })
         .await?;

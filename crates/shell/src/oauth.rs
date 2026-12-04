@@ -385,6 +385,8 @@ pub async fn bearer(State(shell): State<Shell>, mut req: Request, next: Next) ->
             user_id: user.user_id,
             email: user.email.clone(),
             role,
+            space: "all",
+            pins: Vec::new(),
         })
         .collect();
     req.extensions_mut().insert(reach);

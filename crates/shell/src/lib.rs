@@ -226,6 +226,8 @@ pub struct Ctx {
     pub user_id: i64,
     pub email: String,
     pub role: Role,
+    pub space: &'static str,
+    pub pins: Vec<Pin>,
 }
 
 impl Ctx {
@@ -255,6 +257,7 @@ struct Pending {
     next: String,
 }
 
+#[derive(Clone)]
 pub struct Pin {
     pub id: i64,
     pub name: String,
@@ -503,19 +506,7 @@ impl Shell {
     pub async fn pins(&self, ctx: &Ctx) -> Result<Vec<Pin>, Failure> {
         let (org_id, user_id) = (ctx.org_id, ctx.user_id);
         self.db
-            .call(move |conn| {
-                conn.prepare(
-                    "SELECT id, name, url FROM pins WHERE org_id = ?1 AND user_id = ?2 ORDER BY id",
-                )?
-                .query_map((org_id, user_id), |row| {
-                    Ok(Pin {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        url: row.get(2)?,
-                    })
-                })?
-                .collect()
-            })
+            .call(move |conn| store::pins(conn, user_id, org_id))
             .await
     }
 

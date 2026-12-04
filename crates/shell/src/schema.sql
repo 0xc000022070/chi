@@ -83,3 +83,9 @@ CREATE TABLE IF NOT EXISTS pins (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS pins_by_user ON pins (user_id, org_id, id);
+CREATE TABLE IF NOT EXISTS spaces (
+  user_id INTEGER NOT NULL,
+  org_id INTEGER NOT NULL,
+  space TEXT NOT NULL,
+  PRIMARY KEY (user_id, org_id)
+);
