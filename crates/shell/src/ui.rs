@@ -290,7 +290,7 @@ f.onsubmit=async e=>{if(!m?.checked)return;e.preventDefault();const r=await fetc
 addEventListener('change',async e=>{const t=e.target;if(t.name!=='project'||!t.closest('#create'))return;const s=t.form.elements.namedItem('status'),r=await fetch('issues/new?project='+encodeURIComponent(t.value)).catch(()=>null);const n=r?.ok&&new DOMParser().parseFromString(await r.text(),'text/html').querySelector('#create select[name=status]');if(!n||!s)return;n.value=s.value;s.replaceWith(n)});
 addEventListener('click',e=>{const a=e.target.closest('a[href^="issues/new"]');if(!a||e.button||e.metaKey||e.ctrlKey||e.shiftKey||a.closest('#create'))return;e.preventDefault();compose(a.getAttribute('href'))});
 addEventListener('keydown',e=>{if(e.key==='Escape'&&root.classList.contains('menu')){side(false);return}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();palette();return}
-if((e.metaKey||e.ctrlKey)&&e.shiftKey){const t=document.querySelector('[data-key="mod+'+CSS.escape(e.key.toUpperCase())+'"]');if(t){e.preventDefault();t.focus();return}}
+if((e.metaKey||e.ctrlKey)&&e.shiftKey){const t=document.querySelector('[data-key="mod+'+CSS.escape(e.key.toUpperCase())+'"]');if(t){e.preventDefault();t.matches('input,select,textarea')?t.focus():t.click();return}}
 if(e.metaKey||e.ctrlKey||e.altKey||e.target.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]'))return;
 if(g&&go[e.key]){location=go[e.key];g=0;return}g=e.key==='g'?Date.now():0;if(g)return;
 const t=document.querySelector('[data-key="'+CSS.escape(e.key)+'"]');if(t){e.preventDefault();t.matches('input,select,textarea')?t.focus():t.click();return}
@@ -517,6 +517,7 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                     dt { kbd { "i" } " " kbd { "r" } } dd { "assign the open issue to yourself, rename it" }
                     dt { kbd { "Space" } } dd { "peek at the focused issue" }
                     dt { kbd { "Ctrl Shift P" } " " kbd { "Ctrl Shift M" } } dd { "parent, team of the open issue" }
+                    dt { kbd { "Ctrl Shift ." } } dd { "copy the git branch name of the open issue" }
                     dt { kbd { "e" } } dd { "edit the open issue" }
                     @if ctx.space == "tracker" {
                         dt { kbd { "g" } " then " kbd { "i m p v d s" } } dd { "inbox, my issues, projects, views, docs, settings" }

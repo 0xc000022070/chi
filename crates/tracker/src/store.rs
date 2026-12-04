@@ -73,6 +73,19 @@ impl Issue {
         format!("{}-{}", self.prefix, self.number)
     }
 
+    pub fn branch(&self) -> String {
+        let slug: String = self.title.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect();
+        let words: Vec<&str> = slug.split_whitespace().collect();
+        let mut branch = self.identifier().to_ascii_lowercase();
+        for word in words {
+            if branch.len() + word.len() >= 60 {
+                break;
+            }
+            branch = branch + "-" + word;
+        }
+        branch
+    }
+
     pub fn status_label(&self) -> String {
         if self.state.is_empty() { crate::ui::status_name(&self.status) } else { self.state.clone() }
     }
@@ -1543,6 +1556,17 @@ mod tests {
 
     fn changes(json: serde_json::Value) -> Changes {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn branch_slugs_the_title_after_the_key() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'CUE', 'Cue', 0)", []).unwrap();
+        conn.execute("INSERT INTO issues (org_id, project_id, number, title, created_at, updated_at) VALUES (1, 1, 7, 'Fix «Nada por ahora» on Inicio, again & again and again and again', 0, 0)", []).unwrap();
+        let issue = issue_by_key(&conn, 1, "CUE-7").unwrap().unwrap();
+        assert_eq!(issue.branch(), "cue-7-fix-nada-por-ahora-on-inicio-again-again-and-again-and");
     }
 
     #[test]

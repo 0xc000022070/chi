@@ -677,6 +677,7 @@ async fn issue(
                     aside {
                         (properties(&issue, &detail, &who, can, &ctx.email))
                         (toggles(&base, &detail, can))
+                        button type="button" data-key="mod+>" value=(issue.branch()) onclick="navigator.clipboard.writeText(this.value).then(()=>this.textContent='copied')" { "copy git branch" }
                         p.dim { "updated " (ago(issue.updated_at)) @if let Some(at) = issue.completed_at { br; "closed " (ago(at)) } }
                     }
                 }
