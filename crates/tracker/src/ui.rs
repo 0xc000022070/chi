@@ -583,7 +583,7 @@ async fn issue(
                 relations: store::relations(conn, id)?,
                 attachments: store::attachments(conn, id)?,
                 links: store::links(conn, id)?,
-                children: store::issues(conn, org_id, "i.parent_id = ?", vec![id.into()], "i.sort, i.id", 200)?,
+                children: store::issues(conn, org_id, "i.parent_id = ? AND i.archived_at IS NULL", vec![id.into()], "i.sort, i.id", 200)?,
                 requests: crate::customers::requests(conn, org_id, "r.issue_id", id)?,
                 ..personal(conn, id, user, choices(conn, org_id, project_id, plan_id)?)?
             })
