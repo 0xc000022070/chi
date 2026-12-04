@@ -718,6 +718,8 @@ async fn cycle(
 struct PlanFilter {
     #[serde(default)]
     team: String,
+    #[serde(default)]
+    tab: String,
 }
 
 pub fn health(health: &str) -> Markup {
@@ -747,10 +749,15 @@ async fn plan_list(
                 h1 { "Projects" @if !filter.team.is_empty() { " " span.dim { (filter.team) } } }
                 @if ctx.role >= Role::Maintainer { a.button href={ "plans/new?team=" (url_encode(&filter.team)) } data-key="c" { "New project" } }
             }
-            div.table data-live="issues" {
-                div.thead { span { "Name" } span { "Health" } span { "Lead" } span { "Target" } span { "Status" } span { "Progress" } }
-                @if shown.is_empty() { p.empty { "No projects yet. A project groups issues across teams toward a goal with a target date." } }
-                (plan_rows(&shown, &who))
+            (tabs("plans", if filter.tab == "timeline" { "timeline" } else { "list" }, &[("list", "List"), ("timeline", "Timeline")]))
+            @if filter.tab == "timeline" {
+                (crate::timeline::timeline(&shown, &cycles::today()))
+            } @else {
+                div.table data-live="issues" {
+                    div.thead { span { "Name" } span { "Health" } span { "Lead" } span { "Target" } span { "Status" } span { "Progress" } }
+                    @if shown.is_empty() { p.empty { "No projects yet. A project groups issues across teams toward a goal with a target date." } }
+                    (plan_rows(&shown, &who))
+                }
             }
         },
     ))

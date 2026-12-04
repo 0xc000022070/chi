@@ -10,6 +10,7 @@ mod pages;
 mod plans;
 mod query;
 mod recur;
+mod timeline;
 mod store;
 mod ui;
 mod work;
