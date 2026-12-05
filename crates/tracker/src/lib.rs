@@ -1,4 +1,5 @@
 mod customers;
+mod releases;
 mod cycles;
 mod feed;
 mod github;
@@ -456,7 +457,7 @@ impl Tracker {
     }
 
     pub fn ui(&self) -> Router {
-        ui::routes().merge(pages::routes()).merge(work::routes()).merge(initiatives::routes()).merge(insights::routes()).merge(dashboards::routes()).merge(customers::routes()).merge(imports::routes()).with_state(self.clone())
+        ui::routes().merge(pages::routes()).merge(work::routes()).merge(initiatives::routes()).merge(insights::routes()).merge(dashboards::routes()).merge(customers::routes()).merge(releases::routes()).merge(imports::routes()).with_state(self.clone())
     }
 
     pub fn api(&self) -> Router {

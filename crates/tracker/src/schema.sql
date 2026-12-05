@@ -336,3 +336,19 @@ CREATE TABLE IF NOT EXISTS dashboard_widgets (
   query TEXT NOT NULL DEFAULT '',
   sort INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS releases (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  released_at INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE (org_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS release_issues (
+  release_id INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+  issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+  PRIMARY KEY (release_id, issue_id)
+);
