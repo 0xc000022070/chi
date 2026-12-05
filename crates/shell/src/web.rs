@@ -93,6 +93,12 @@ pub(crate) fn password_matches(password: &str, hash: &str) -> bool {
 }
 
 impl Shell {
+    pub async fn audit(&self, org_id: Option<i64>, user_id: Option<i64>, action: &'static str, detail: String, headers: &HeaderMap) -> Result<(), Failure> {
+        let ip = client_ip(headers);
+        self.db.call(move |conn| store::audit(conn, org_id, user_id, action, &detail, &ip)).await?;
+        Ok(())
+    }
+
     pub async fn password_ok(&self, ctx: &Ctx, password: String) -> Result<bool, Failure> {
         let (user_id, email) = (ctx.user_id, ctx.email.clone());
         let known = self
@@ -123,6 +129,7 @@ impl Shell {
             .route("/space", post(set_space))
             .route("/settings", get(settings))
             .route("/settings/members", post(save_member))
+            .route("/settings/audit", get(audit_log))
             .route("/settings/invites", post(create_invite))
             .route("/settings/repos", post(create_repo))
             .route("/settings/repos/{id}", post(update_repo))
@@ -535,13 +542,18 @@ async fn login(
         .call(move |conn| store::password_hash(conn, &email))
         .await?;
     let password = form.password;
+    let known_id = known.as_ref().map(|(user_id, _)| *user_id);
     let user_id = tokio::task::spawn_blocking(move || {
         known.and_then(|(user_id, hash)| password_matches(&password, &hash).then_some(user_id))
     })
     .await?;
     let Some(user_id) = user_id else {
+        if known_id.is_some() {
+            shell.audit(None, known_id, "sign-in failed", "password".to_owned(), &headers).await?;
+        }
         return login_form(&shell, &form.target, false, "Wrong email or password.").await;
     };
+    shell.audit(None, Some(user_id), "signed in", "password".to_owned(), &headers).await?;
     shell
         .start_session(user_id, None, local_path(&form.target.next))
         .await
@@ -550,8 +562,12 @@ async fn login(
 async fn logout(
     State(shell): State<Shell>,
     Extension(visit): Extension<Visit>,
+    headers: HeaderMap,
     Query(target): Query<Target>,
 ) -> Result<Response, Failure> {
+    if let Some(user) = &visit.user {
+        shell.audit(None, Some(user.user_id), "signed out", String::new(), &headers).await?;
+    }
     if let Some(hash) = visit.token_hash {
         shell
             .db
@@ -613,6 +629,7 @@ async fn accept_invite(
     State(shell): State<Shell>,
     Extension(visit): Extension<Visit>,
     Path(token): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<Signup>,
 ) -> Result<Response, Failure> {
     let joiner = match visit.native() {
@@ -639,7 +656,10 @@ async fn accept_invite(
         .call(move |conn| store::accept_invite(conn, &hash, now(), joiner))
         .await?
     {
-        Joined::User(user_id) => shell.start_session(user_id, None, "/").await,
+        Joined::User(user_id) => {
+            shell.audit(None, Some(user_id), "invite accepted", String::new(), &headers).await?;
+            shell.start_session(user_id, None, "/").await
+        }
         Joined::BadInvite => Err(Failure::new(
             StatusCode::GONE,
             "this invite is used or expired",
@@ -696,6 +716,7 @@ struct Callback {
 
 async fn sso_callback(
     State(shell): State<Shell>,
+    headers: HeaderMap,
     Query(query): Query<Callback>,
 ) -> Result<Response, Failure> {
     let Some(Pending {
@@ -726,6 +747,7 @@ async fn sso_callback(
         .await?
         .ok_or_else(Failure::not_found)?;
     let redirect_uri = shell.url("/callback");
+    let via = provider.name.clone();
     let (issuer, client_id, code) = (
         provider.issuer.clone(),
         provider.client_id.clone(),
@@ -755,6 +777,7 @@ async fn sso_callback(
     } else {
         local_path(&next).to_owned()
     };
+    shell.audit(None, Some(user_id), "signed in", via, &headers).await?;
     shell.start_session(user_id, Some(provider_id), &to).await
 }
 
@@ -880,6 +903,51 @@ fn providers_section(providers: &[store::Provider]) -> Markup {
     }
 }
 
+#[derive(Deserialize)]
+struct AuditFilter {
+    #[serde(default)]
+    action: String,
+}
+
+const AUDIT_ACTIONS: [&str; 12] = [
+    "signed in", "sign-in failed", "signed out", "invite created", "invite accepted", "member role changed",
+    "member removed", "repo created", "repo updated", "repo token rotated", "sso provider added", "sso provider removed",
+];
+
+async fn audit_log(
+    State(shell): State<Shell>,
+    Extension(ctx): Extension<Ctx>,
+    Query(filter): Query<AuditFilter>,
+) -> Result<Response, Failure> {
+    ctx.require(Role::Owner)?;
+    let (org_id, action) = (ctx.org_id, filter.action.clone());
+    let entries = shell.db.call(move |conn| store::audit_log(conn, org_id, &action, 500)).await?;
+    Ok(org_page(
+        &ctx,
+        "settings",
+        html! {
+            h1 { a href=(ctx.href("/settings")) { "Settings" } " › Audit log" }
+            form method="get" {
+                label.dim { "action " select name="action" {
+                    option value="" { "all" }
+                    @for name in AUDIT_ACTIONS { option value=(name) selected[name == filter.action] { (name) } }
+                } }
+                " " button { "filter" }
+            }
+            table {
+                thead { tr { th { "When" } th { "Who" } th { "Action" } th { "Detail" } th { "IP" } } }
+                tbody {
+                    @for entry in &entries {
+                        tr { td title=(crate::utc(entry.at)) { (crate::ago(entry.at)) } td { (entry.email) } td { (entry.action) } td { (entry.detail) } td.dim { (entry.ip) } }
+                    }
+                }
+            }
+            @if entries.is_empty() { p.dim { "Nothing recorded yet." } }
+        },
+    )
+    .into_response())
+}
+
 async fn settings(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
@@ -908,7 +976,7 @@ async fn settings(
             p.dim { (ctx.email) " · " (ctx.role.as_str()) }
             (repos_section(&repos, ctx.role >= Role::Maintainer))
             (members_section(&members, owner))
-            @if owner { (providers_section(&providers)) }
+            @if owner { (providers_section(&providers)) p { a href=(ctx.href("/settings/audit")) { "Audit log" } } }
         },
     )
     .into_response())
@@ -923,6 +991,7 @@ struct MemberForm {
 async fn save_member(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
+    headers: HeaderMap,
     Form(form): Form<MemberForm>,
 ) -> Result<Response, Failure> {
     ctx.require(Role::Owner)?;
@@ -931,10 +1000,18 @@ async fn save_member(
         other => Some(Role::parse(other).ok_or_else(|| Failure::bad_request("unknown role"))?),
     };
     let org_id = ctx.org_id;
-    shell
+    let email = shell
         .db
-        .call(move |conn| store::set_role(conn, org_id, form.user_id, role))
+        .call(move |conn| {
+            store::set_role(conn, org_id, form.user_id, role)?;
+            store::email_of(conn, form.user_id)
+        })
         .await?;
+    let (action, detail) = match role {
+        Some(role) => ("member role changed", format!("{email}: {}", role.as_str())),
+        None => ("member removed", email),
+    };
+    shell.audit(Some(org_id), Some(ctx.user_id), action, detail, &headers).await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
@@ -961,6 +1038,7 @@ struct InviteForm {
 async fn create_invite(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
+    headers: HeaderMap,
     Form(form): Form<InviteForm>,
 ) -> Result<Response, Failure> {
     ctx.require(Role::Owner)?;
@@ -971,6 +1049,7 @@ async fn create_invite(
         .db
         .call(move |conn| store::create_invite(conn, &hash, Some(org_id), role, now() + INVITE_TTL))
         .await?;
+    shell.audit(Some(org_id), Some(ctx.user_id), "invite created", role.as_str().to_owned(), &headers).await?;
     let link = shell.url(&format!("/invite/{token}"));
     Ok(once(
         &ctx,
@@ -1015,6 +1094,7 @@ impl RepoForm {
 async fn create_repo(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
+    headers: HeaderMap,
     Form(form): Form<RepoForm>,
 ) -> Result<Response, Failure> {
     ctx.require(Role::Maintainer)?;
@@ -1023,10 +1103,11 @@ async fn create_repo(
         return Err(Failure::bad_request("a name is required"));
     }
     let token = secret();
-    let (hash, org_id, label) = (
+    let (hash, org_id, label, detail) = (
         sha256_hex(token.as_bytes()),
         ctx.org_id,
         format!("Upload token for {name}."),
+        name.clone(),
     );
     if !shell
         .db
@@ -1035,6 +1116,7 @@ async fn create_repo(
     {
         return Err(Failure::bad_request("a repo with that name already exists"));
     }
+    shell.audit(Some(org_id), Some(ctx.user_id), "repo created", detail, &headers).await?;
     Ok(once(&ctx, "Upload token", &label, &token))
 }
 
@@ -1042,15 +1124,17 @@ async fn update_repo(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     Form(form): Form<RepoForm>,
 ) -> Result<Response, Failure> {
     ctx.require(Role::Maintainer)?;
     let (_, url, kind, pipeline) = form.checked()?;
-    let org_id = ctx.org_id;
+    let (org_id, detail) = (ctx.org_id, format!("repo {id}: {url}"));
     shell
         .db
         .call(move |conn| store::update_repo(conn, org_id, id, &url, &kind, &pipeline))
         .await?;
+    shell.audit(Some(org_id), Some(ctx.user_id), "repo updated", detail, &headers).await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
@@ -1058,6 +1142,7 @@ async fn rotate_repo_token(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
 ) -> Result<Response, Failure> {
     ctx.require(Role::Maintainer)?;
     let token = secret();
@@ -1067,6 +1152,7 @@ async fn rotate_repo_token(
         .call(move |conn| store::rotate_repo_token(conn, org_id, id, &hash))
         .await?
         .ok_or_else(Failure::not_found)?;
+    shell.audit(Some(org_id), Some(ctx.user_id), "repo token rotated", name.clone(), &headers).await?;
     Ok(once(
         &ctx,
         "Upload token",
@@ -1085,6 +1171,7 @@ struct ProviderForm {
 async fn create_provider(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
+    headers: HeaderMap,
     Form(form): Form<ProviderForm>,
 ) -> Result<Response, Failure> {
     ctx.require(Role::Owner)?;
@@ -1104,11 +1191,12 @@ async fn create_provider(
         tokio::task::spawn_blocking(move || sso::register(&sso::discover(&probe)?, &redirect_uri))
             .await?
             .map_err(|e| Failure(StatusCode::BAD_GATEWAY, e))?;
-    let (org_id, trusted) = (ctx.org_id, form.trusted == "1");
+    let (org_id, trusted, detail) = (ctx.org_id, form.trusted == "1", format!("{name} ({issuer})"));
     shell
         .db
         .call(move |conn| store::create_provider(conn, org_id, &name, &issuer, &client_id, trusted))
         .await?;
+    shell.audit(Some(org_id), Some(ctx.user_id), "sso provider added", detail, &headers).await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
@@ -1116,6 +1204,7 @@ async fn delete_provider(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
 ) -> Result<Response, Failure> {
     ctx.require(Role::Owner)?;
     let org_id = ctx.org_id;
@@ -1123,6 +1212,7 @@ async fn delete_provider(
         .db
         .call(move |conn| store::delete_provider(conn, org_id, id))
         .await?;
+    shell.audit(Some(org_id), Some(ctx.user_id), "sso provider removed", format!("provider {id}"), &headers).await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 

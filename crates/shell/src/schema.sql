@@ -89,3 +89,14 @@ CREATE TABLE IF NOT EXISTS spaces (
   space TEXT NOT NULL,
   PRIMARY KEY (user_id, org_id)
 );
+
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER,
+    user_id INTEGER,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_at ON audit(org_id, at);

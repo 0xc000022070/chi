@@ -504,6 +504,40 @@ pub fn members(conn: &Connection, org_id: i64) -> Result<Vec<Member>> {
     .collect()
 }
 
+pub struct Audit {
+    pub at: i64,
+    pub email: String,
+    pub action: String,
+    pub detail: String,
+    pub ip: String,
+}
+
+pub fn audit(conn: &Connection, org_id: Option<i64>, user_id: Option<i64>, action: &str, detail: &str, ip: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO audit (org_id, user_id, action, detail, ip, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![org_id, user_id, action, detail, ip, crate::now()],
+    )?;
+    Ok(())
+}
+
+/// Org events plus sign-ins of the org's current members, newest first.
+pub fn audit_log(conn: &Connection, org_id: i64, action: &str, limit: i64) -> Result<Vec<Audit>> {
+    conn.prepare(
+        "SELECT a.at, coalesce(u.email, ''), a.action, a.detail, a.ip FROM audit a LEFT JOIN users u ON u.id = a.user_id
+         WHERE (a.org_id = ?1 OR (a.org_id IS NULL AND a.user_id IN (SELECT user_id FROM memberships WHERE org_id = ?1)))
+           AND (?2 = '' OR a.action = ?2)
+         ORDER BY a.id DESC LIMIT ?3",
+    )?
+    .query_map((org_id, action, limit), |row| {
+        Ok(Audit { at: row.get(0)?, email: row.get(1)?, action: row.get(2)?, detail: row.get(3)?, ip: row.get(4)? })
+    })?
+    .collect()
+}
+
+pub fn email_of(conn: &Connection, user_id: i64) -> Result<String> {
+    Ok(conn.query_row("SELECT email FROM users WHERE id = ?1", [user_id], |row| row.get(0)).optional()?.unwrap_or_default())
+}
+
 pub fn set_role(conn: &Connection, org_id: i64, user_id: i64, role: Option<Role>) -> Result<()> {
     match role {
         Some(role) => conn.execute(
@@ -617,6 +651,19 @@ mod tests {
             admin,
             provider,
         }
+    }
+
+    #[test]
+    fn audit_log_shows_org_events_and_member_sign_ins() {
+        let conn = seeded();
+        audit(&conn, Some(1), Some(2), "repo created", "web", "1.1.1.1").unwrap();
+        audit(&conn, None, Some(2), "signed in", "password", "").unwrap();
+        audit(&conn, Some(2), Some(2), "invite created", "viewer", "").unwrap();
+        audit(&conn, None, Some(1), "signed in", "password", "").unwrap();
+        let log = audit_log(&conn, 1, "", 10).unwrap();
+        assert_eq!(log.iter().map(|a| a.action.as_str()).collect::<Vec<_>>(), ["signed in", "repo created"]);
+        assert_eq!(log[1].email, "dev@x");
+        assert_eq!(audit_log(&conn, 1, "signed in", 10).unwrap().len(), 1);
     }
 
     #[test]
