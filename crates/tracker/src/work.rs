@@ -1070,14 +1070,14 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
     let team = team_of(&tracker, &ctx, &key).await?;
     let team_id = team.id;
     let who = tracker.people(ctx.org_id).await?;
-    let (states, (estimates, sla), (cycles, close, archive), (private, members)) = tracker
+    let (states, (estimates, sla), (cycles, close, archive, intake), (private, members)) = tracker
         .db
         .call(move |conn| {
             Ok((
                 store::team_states(conn, team_id)?,
                 store::team_settings(conn, team_id)?,
-                conn.query_row("SELECT cycle_weeks > 0, auto_close_months, auto_archive_months FROM projects WHERE id = ?1", [team_id], |row| {
-                    Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+                conn.query_row("SELECT cycle_weeks > 0, auto_close_months, auto_archive_months, intake_token FROM projects WHERE id = ?1", [team_id], |row| {
+                    Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))
                 })?,
                 store::access(conn, team_id)?,
             ))
@@ -1118,6 +1118,12 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                         label { input type="checkbox" name="member" value=(person.id) checked[members.contains(&person.id)]; " @" (person.handle()) }
                     }
                 }
+                h3 { "Intake form" }
+                label { input type="checkbox" name="intake" value="1" checked[!intake.is_empty()]; " Public form anyone with the link can use to file a request into Triage" }
+                @if !intake.is_empty() {
+                    p { a href=(tracker.shell.url(&format!("/forms/{intake}"))) { (tracker.shell.url(&format!("/forms/{intake}"))) } }
+                    label { input type="checkbox" name="rotate" value="1"; " New link (the old one stops working)" }
+                }
                 p { button.primary { "Save" } }
             }
         },
@@ -1137,6 +1143,7 @@ async fn save_team_settings(
     let months = |name: &str| field(name).parse::<i64>().unwrap_or(0).clamp(0, 12);
     let (close, archive) = (months("auto_close"), months("auto_archive"));
     let private = field("private") == "1";
+    let (intake, rotate, token) = (field("intake") == "1", field("rotate") == "1", shell::secret());
     let mut members: Vec<i64> = form.iter().filter(|(key, _)| key == "member").filter_map(|(_, value)| value.parse().ok()).collect();
     if private {
         members.push(ctx.user_id);
@@ -1152,6 +1159,10 @@ async fn save_team_settings(
             store::atomic(conn, |tx| {
                 tx.execute("UPDATE projects SET auto_close_months = ?2, auto_archive_months = ?3 WHERE id = ?1", (team_id, close, archive))?;
                 store::set_access(tx, team_id, private, &members)?;
+                tx.execute(
+                    "UPDATE projects SET intake_token = CASE WHEN ?2 = 0 THEN '' WHEN intake_token = '' OR ?3 THEN ?4 ELSE intake_token END WHERE id = ?1",
+                    (team_id, intake, rotate, &token),
+                )?;
                 store::save_team_settings(tx, team_id, &estimates, sla, &names)
             })
         })

@@ -3,6 +3,7 @@ mod cycles;
 mod feed;
 mod github;
 mod initiatives;
+mod asks;
 mod dashboards;
 mod insights;
 mod linear;
@@ -59,6 +60,7 @@ pub struct Tracker {
     runs: runs::Runs,
     files: Arc<PathBuf>,
     github_secret: Option<Arc<str>>,
+    asks: Arc<shell::Limiter>,
 }
 
 pub struct People(pub Vec<Person>);
@@ -313,6 +315,7 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("plans", "labels", "TEXT NOT NULL DEFAULT ''"),
         ("plans", "template", "INTEGER NOT NULL DEFAULT 0"),
         ("initiatives", "parent_id", "INTEGER REFERENCES initiatives(id) ON DELETE SET NULL"),
+        ("projects", "intake_token", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "auto_close_months", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_archive_months", "INTEGER NOT NULL DEFAULT 0"),
         ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),
@@ -355,6 +358,7 @@ impl Tracker {
             runs,
             files: Arc::new(files),
             github_secret,
+            asks: Arc::new(shell::Limiter::new(1.0 / 60.0, 5.0)),
         };
         if let Some(filings) = tracker.runs.filings() {
             tokio::spawn(tracker.clone().file(filings));
@@ -432,7 +436,7 @@ impl Tracker {
     }
 
     pub fn api(&self) -> Router {
-        github::routes().with_state(self.clone())
+        github::routes().merge(asks::routes()).with_state(self.clone())
     }
 
     pub async fn people(&self, org_id: i64) -> Result<People, Failure> {
