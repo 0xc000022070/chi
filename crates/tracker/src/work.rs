@@ -17,6 +17,7 @@ use crate::{
     cycles::{self, Cycle},
     plans::{self, Plan, PlanFields},
     store::{self, Issue, Project},
+    triage,
     ui::status_name,
 };
 
@@ -1073,15 +1074,13 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
     let team_id = team.id;
     let who = tracker.people(ctx.org_id).await?;
     let (org_id, viewer) = (ctx.org_id, ctx.user_id);
-    let (states, (estimates, sla), (cycles, close, archive, intake), (private, members), (teams, parent)) = tracker
+    let (states, (estimates, sla), (cycles, close, archive, intake, rules), (private, members), (teams, parent)) = tracker
         .db
         .call(move |conn| {
             Ok((
                 store::team_states(conn, team_id)?,
                 store::team_settings(conn, team_id)?,
-                conn.query_row("SELECT cycle_weeks > 0, auto_close_months, auto_archive_months, intake_token FROM projects WHERE id = ?1", [team_id], |row| {
-                    Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))
-                })?,
+                team_flags(conn, team_id)?,
                 store::access(conn, team_id)?,
                 (
                     store::projects(conn, org_id, viewer)?,
@@ -1123,6 +1122,9 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                 } }
                 h3 { "SLAs" }
                 label { input type="checkbox" name="sla" value="1" checked[sla]; " Urgent issues must be done in " (store::sla_hours(1).unwrap_or(0)) " hours and high ones in " (store::sla_hours(2).unwrap_or(0) / 24) " days" }
+                h3 { "Triage rules" }
+                p.dim { "One rule per line: a filter, then what to set on new Triage issues that match it. The first matching rule applies. Actions are assignee:, priority:, label: (adds) and team: (moves)." }
+                textarea name="triage_rules" rows="4" placeholder="label:bug priority:urgent => assignee:alice team:OPS" { (rules) }
                 h3 { "Automations" }
                 label { "Auto-close triage, backlog and todo issues not updated for " (months("auto_close", close)) }
                 label { "Auto-archive done and cancelled issues closed for " (months("auto_archive", archive)) }
@@ -1170,12 +1172,15 @@ async fn save_team_settings(
         .iter()
         .filter_map(|(key, value)| Some((key.strip_prefix("state_")?.to_owned(), value.clone())))
         .collect();
-    let team_id = team.id;
+    let (rules, who) = (field("triage_rules"), tracker.people(ctx.org_id).await?);
+    let moves: Vec<String> = triage::parse(&rules, &who).map_err(|message| Failure::bad_request(&message))?.into_iter().filter_map(|(_, then)| then.project).collect();
+    let (team_id, org_id) = (team.id, ctx.org_id);
     tracker
         .db
         .call(move |conn| {
             store::atomic(conn, |tx| {
                 set_parent(tx, team_id, parent)?;
+                set_rules(tx, org_id, team_id, &rules, &moves)?;
                 tx.execute("UPDATE projects SET auto_close_months = ?2, auto_archive_months = ?3 WHERE id = ?1", (team_id, close, archive))?;
                 store::set_access(tx, team_id, private, &members)?;
                 tx.execute(
@@ -1189,6 +1194,22 @@ async fn save_team_settings(
         .map_err(|message| Failure::bad_request(&message))?;
     tracker.shell.publish(ctx.org_id, "issues");
     Ok(Redirect::to(&ctx.href(&format!("/team/{}/settings", team.prefix))))
+}
+
+fn team_flags(conn: &rusqlite::Connection, team_id: i64) -> rusqlite::Result<(bool, i64, i64, String, String)> {
+    conn.query_row("SELECT cycle_weeks > 0, auto_close_months, auto_archive_months, intake_token, triage_rules FROM projects WHERE id = ?1", [team_id], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+    })
+}
+
+fn set_rules(tx: &rusqlite::Connection, org_id: i64, team_id: i64, rules: &str, moves: &[String]) -> Result<(), store::Problem> {
+    for prefix in moves {
+        if !tx.query_row("SELECT EXISTS (SELECT 1 FROM projects WHERE org_id = ?1 AND prefix = ?2 COLLATE NOCASE)", (org_id, prefix), |row| row.get::<_, bool>(0))? {
+            return Err(store::Problem::Invalid(format!("no team {prefix}")));
+        }
+    }
+    tx.execute("UPDATE projects SET triage_rules = ?2 WHERE id = ?1", (team_id, rules.trim()))?;
+    Ok(())
 }
 
 fn set_parent(tx: &rusqlite::Connection, team_id: i64, parent: Option<i64>) -> Result<(), store::Problem> {

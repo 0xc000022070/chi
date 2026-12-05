@@ -14,6 +14,7 @@ mod plans;
 mod query;
 mod recur;
 mod timeline;
+mod triage;
 mod store;
 mod ui;
 mod work;
@@ -318,6 +319,7 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("initiatives", "parent_id", "INTEGER REFERENCES initiatives(id) ON DELETE SET NULL"),
         ("projects", "intake_token", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "parent_id", "INTEGER"),
+        ("projects", "triage_rules", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "auto_close_months", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_archive_months", "INTEGER NOT NULL DEFAULT 0"),
         ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),
@@ -540,7 +542,8 @@ impl Tracker {
             .db
             .call(move |conn| {
                 atomic(conn, |tx| {
-                    store::save(tx, org_id, actor, &people, id, changes, error_ref)
+                    let saved = store::save(tx, org_id, actor, &people, id, changes, error_ref)?;
+                    triage::route(tx, org_id, &people, saved)
                 })
             })
             .await?
