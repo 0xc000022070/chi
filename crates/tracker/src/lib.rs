@@ -316,6 +316,7 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("plans", "template", "INTEGER NOT NULL DEFAULT 0"),
         ("initiatives", "parent_id", "INTEGER REFERENCES initiatives(id) ON DELETE SET NULL"),
         ("projects", "intake_token", "TEXT NOT NULL DEFAULT ''"),
+        ("projects", "parent_id", "INTEGER"),
         ("projects", "auto_close_months", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_archive_months", "INTEGER NOT NULL DEFAULT 0"),
         ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),

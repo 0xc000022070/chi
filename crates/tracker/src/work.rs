@@ -10,6 +10,8 @@ use serde::Deserialize;
 use serde_json::json;
 use shell::{Ctx, Failure, Role, ago, markdown, now, org_page, url_encode};
 
+const SUBTEAMS: &str = "WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT c.id FROM projects c JOIN t ON c.parent_id = t.id) SELECT id FROM t";
+
 use crate::{
     Changes, PRIORITIES, People, STATUSES, Tracker,
     cycles::{self, Cycle},
@@ -469,7 +471,7 @@ async fn team(
         "backlog" => ("i.status = 'backlog'", "status:backlog"),
         _ => ("i.status != 'triage'", "-status:triage"),
     };
-    let (issues, plans) = fetch(&tracker, &ctx, format!("i.project_id = ? AND {filter}"), vec![team.id.into()], display.order()).await?;
+    let (issues, plans) = fetch(&tracker, &ctx, format!("i.project_id IN ({SUBTEAMS}) AND {filter}"), vec![team.id.into()], display.order()).await?;
     let who = tracker.people(ctx.org_id).await?;
     let base = format!("team/{}", team.prefix);
     let lists = Lists { who: &who, plans: &plans, can: ctx.role >= Role::Maintainer, back: format!("{base}?tab={}", display.tab) };
@@ -1070,7 +1072,8 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
     let team = team_of(&tracker, &ctx, &key).await?;
     let team_id = team.id;
     let who = tracker.people(ctx.org_id).await?;
-    let (states, (estimates, sla), (cycles, close, archive, intake), (private, members)) = tracker
+    let (org_id, viewer) = (ctx.org_id, ctx.user_id);
+    let (states, (estimates, sla), (cycles, close, archive, intake), (private, members), (teams, parent)) = tracker
         .db
         .call(move |conn| {
             Ok((
@@ -1080,6 +1083,10 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                     Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))
                 })?,
                 store::access(conn, team_id)?,
+                (
+                    store::projects(conn, org_id, viewer)?,
+                    conn.query_row("SELECT parent_id FROM projects WHERE id = ?1", [team_id], |row| row.get::<_, Option<i64>>(0))?,
+                ),
             ))
         })
         .await?;
@@ -1092,6 +1099,14 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
         html! {
             (team_head(&ctx, &team, cycles, "settings"))
             form.settings method="post" action={ "team/" (team.prefix) "/settings" } {
+                h3 { "Parent team" }
+                label { "Sub-team of " select name="parent" {
+                    option value="" { "None" }
+                    @for other in teams.iter().filter(|other| other.id != team_id) {
+                        option value=(other.id) selected[parent == Some(other.id)] { (other.name) " (" (other.prefix) ")" }
+                    }
+                } }
+                p.dim { "A parent team's issue list and team: filter include its sub-teams' issues." }
                 h3 { "Workflow" }
                 p.dim { "Rename the statuses to match how this team works. The status type behind each name stays the same, so filters, cycles and progress keep working." }
                 div.props {
@@ -1143,6 +1158,7 @@ async fn save_team_settings(
     let months = |name: &str| field(name).parse::<i64>().unwrap_or(0).clamp(0, 12);
     let (close, archive) = (months("auto_close"), months("auto_archive"));
     let private = field("private") == "1";
+    let parent = field("parent").parse::<i64>().ok();
     let (intake, rotate, token) = (field("intake") == "1", field("rotate") == "1", shell::secret());
     let mut members: Vec<i64> = form.iter().filter(|(key, _)| key == "member").filter_map(|(_, value)| value.parse().ok()).collect();
     if private {
@@ -1157,6 +1173,7 @@ async fn save_team_settings(
         .db
         .call(move |conn| {
             store::atomic(conn, |tx| {
+                set_parent(tx, team_id, parent)?;
                 tx.execute("UPDATE projects SET auto_close_months = ?2, auto_archive_months = ?3 WHERE id = ?1", (team_id, close, archive))?;
                 store::set_access(tx, team_id, private, &members)?;
                 tx.execute(
@@ -1172,6 +1189,20 @@ async fn save_team_settings(
     Ok(Redirect::to(&ctx.href(&format!("/team/{}/settings", team.prefix))))
 }
 
+fn set_parent(tx: &rusqlite::Connection, team_id: i64, parent: Option<i64>) -> Result<(), store::Problem> {
+    let looped: bool = tx
+        .query_row(
+            &format!("SELECT ifnull(?1 IN ({}), 0) OR NOT EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND org_id = (SELECT org_id FROM projects WHERE id = ?2))", SUBTEAMS.replace('?', "?2")),
+            (parent, team_id),
+            |row| row.get(0),
+        )?;
+    if parent.is_some() && looped {
+        return Err(store::Problem::Invalid("a team can't sit under itself or one of its sub-teams".to_owned()));
+    }
+    tx.execute("UPDATE projects SET parent_id = ?2 WHERE id = ?1", (team_id, parent))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1180,5 +1211,22 @@ mod tests {
     fn priority_bars_fill_by_level() {
         let filled = |p| priority_icon(p).into_string().matches(r#"opacity="1""#).count();
         assert_eq!([filled(2), filled(3), filled(4)], [3, 2, 1]);
+    }
+
+    #[test]
+    fn sub_teams_reject_loops_and_other_orgs() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute_batch("INSERT INTO projects (id, org_id, prefix, name, created_at) VALUES (1, 1, 'ENG', 'Eng', 0), (2, 1, 'WEB', 'Web', 0), (3, 1, 'CSS', 'Css', 0), (4, 2, 'OPS', 'Ops', 0)")
+            .unwrap();
+        assert!(set_parent(&conn, 2, Some(1)).is_ok());
+        assert!(set_parent(&conn, 3, Some(2)).is_ok());
+        assert!(set_parent(&conn, 1, Some(3)).is_err());
+        assert!(set_parent(&conn, 1, Some(1)).is_err());
+        assert!(set_parent(&conn, 1, Some(4)).is_err());
+        let under: Vec<i64> = conn.prepare(SUBTEAMS).unwrap().query_map([1], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(under, [1, 2, 3]);
+        assert!(set_parent(&conn, 3, None).is_ok());
     }
 }

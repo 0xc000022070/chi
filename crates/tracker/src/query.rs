@@ -142,7 +142,9 @@ fn projects(values: &[&str], params: &mut Vec<Value>) -> String {
             Value::from((*value).to_owned()),
         ]);
     }
-    vec!["(p.prefix = ? COLLATE NOCASE OR p.name = ? COLLATE NOCASE)"; values.len()].join(" OR ")
+    let one = "i.project_id IN (WITH RECURSIVE t(id) AS (SELECT id FROM projects WHERE (prefix = ? COLLATE NOCASE OR name = ? COLLATE NOCASE) \
+               UNION SELECT c.id FROM projects c JOIN t ON c.parent_id = t.id) SELECT id FROM t)";
+    vec![one; values.len()].join(" OR ")
 }
 
 fn named(values: &[&str], params: &mut Vec<Value>, sql: &str) -> String {
