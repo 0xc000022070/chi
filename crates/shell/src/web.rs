@@ -12,6 +12,7 @@ use serde::Deserialize;
 use tower::Layer;
 
 use crate::{
+    scim,
     Ctx, Failure, Pending, Role, Shell, client_ip, now, oauth, secret, sha256_hex, sso,
     store::{self, Joined, Joiner, SessionUser},
     ui::{REPO_KINDS, glyph, hub_page, org_page, repo_glyph},
@@ -136,6 +137,8 @@ impl Shell {
             .route("/settings/repos/{id}/token", post(rotate_repo_token))
             .route("/settings/providers", post(create_provider))
             .route("/settings/providers/{id}/delete", post(delete_provider))
+            .route("/settings/scim", post(scim::rotate))
+            .route("/settings/scim/delete", post(scim::disable))
             .route("/events", get(events))
             .with_state(self.clone())
             .merge(rooms);
@@ -148,6 +151,7 @@ impl Shell {
             .route("/sso/{provider_id}", get(sso_start))
             .route("/callback", get(sso_callback))
             .merge(oauth::routes())
+            .merge(scim::routes())
             .route(
                 "/sans.woff2",
                 get(|| async { font(include_bytes!("../fonts/sans.woff2")) }),
@@ -909,9 +913,10 @@ struct AuditFilter {
     action: String,
 }
 
-const AUDIT_ACTIONS: [&str; 12] = [
+const AUDIT_ACTIONS: [&str; 16] = [
     "signed in", "sign-in failed", "signed out", "invite created", "invite accepted", "member role changed",
     "member removed", "repo created", "repo updated", "repo token rotated", "sso provider added", "sso provider removed",
+    "scim provisioned", "scim deprovisioned", "scim token rotated", "scim disabled",
 ];
 
 async fn audit_log(
@@ -953,6 +958,7 @@ async fn settings(
     Extension(ctx): Extension<Ctx>,
 ) -> Result<Response, Failure> {
     let org_id = ctx.org_id;
+    let provisioning = scim::enabled(&shell, ctx.org_id).await?;
     let (members, repos, providers) = shell
         .db
         .call(move |conn| {
@@ -976,7 +982,14 @@ async fn settings(
             p.dim { (ctx.email) " · " (ctx.role.as_str()) }
             (repos_section(&repos, ctx.role >= Role::Maintainer))
             (members_section(&members, owner))
-            @if owner { (providers_section(&providers)) p { a href=(ctx.href("/settings/audit")) { "Audit log" } } }
+            @if owner {
+                (providers_section(&providers))
+                h2 { "SCIM provisioning" }
+                p.dim { "Lets Okta, Entra ID or another identity provider add and remove members. Base URL " code { (shell.url("/scim/v2")) } ". Deactivated users lose access; owners are never removed this way." }
+                form.inline method="post" action="settings/scim" { button { @if provisioning { "new token" } @else { "enable" } } }
+                @if provisioning { " " form.inline method="post" action="settings/scim/delete" { button { "disable" } } }
+                p { a href=(ctx.href("/settings/audit")) { "Audit log" } }
+            }
         },
     )
     .into_response())
@@ -1015,7 +1028,7 @@ async fn save_member(
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
-fn once(ctx: &Ctx, title: &str, label: &str, value: &str) -> Response {
+pub(crate) fn once(ctx: &Ctx, title: &str, label: &str, value: &str) -> Response {
     org_page(
         ctx,
         title,

@@ -1,6 +1,7 @@
 pub mod find;
 mod markdown;
 mod oauth;
+mod scim;
 mod sso;
 mod store;
 mod ui;

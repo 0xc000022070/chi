@@ -100,3 +100,13 @@ CREATE TABLE IF NOT EXISTS audit (
     at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_at ON audit(org_id, at);
+CREATE TABLE IF NOT EXISTS scim_tokens (
+    org_id INTEGER PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS scim_users (
+    org_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    external_id TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (org_id, user_id)
+);
