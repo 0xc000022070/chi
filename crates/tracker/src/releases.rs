@@ -57,9 +57,28 @@ fn is_date(date: &str) -> Option<()> {
     (ok && (1..=12).contains(&m.parse::<u8>().ok()?) && (1..=31).contains(&d.parse::<u8>().ok()?)).then_some(())
 }
 
+fn rename(conn: &Connection, org_id: i64, id: i64, name: &str) -> Result<(), Problem> {
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(Problem::Invalid("a release needs a name, up to 200 characters".to_owned()));
+    }
+    let taken: Option<i64> = conn.query_row("SELECT id FROM releases WHERE org_id = ?1 AND name = ?2 COLLATE NOCASE AND id != ?3", (org_id, name, id), |row| row.get(0)).optional()?;
+    if taken.is_some() {
+        return Err(Problem::Invalid(format!("a release called {name} exists")));
+    }
+    conn.execute("UPDATE releases SET name = ?2 WHERE id = ?1", (id, name))?;
+    Ok(())
+}
+
 pub fn change(conn: &Connection, org_id: i64, id: i64, act: &Act, issue: Option<i64>) -> Result<(), Problem> {
     let found: Option<i64> = conn.query_row("SELECT id FROM releases WHERE org_id = ?1 AND id = ?2", (org_id, id), |row| row.get(0)).optional()?;
     found.ok_or_else(|| Problem::Invalid("no such release".to_owned()))?;
+    if act.delete.is_some() {
+        conn.execute("DELETE FROM releases WHERE id = ?1", [id])?;
+        return Ok(());
+    }
+    if let Some(name) = act.name.as_deref() {
+        rename(conn, org_id, id, name.trim())?;
+    }
     if let Some(issue) = issue {
         conn.execute("INSERT OR IGNORE INTO release_issues (release_id, issue_id) VALUES (?1, ?2)", (id, issue))?;
     }
@@ -89,6 +108,8 @@ struct New {
 pub struct Act {
     #[serde(default)]
     add: String,
+    name: Option<String>,
+    delete: Option<String>,
     remove: Option<i64>,
     ship: Option<String>,
 }
@@ -170,6 +191,13 @@ async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Pa
                     " " button { "Add issue" }
                 }
                 form.inline method="post" action={ "releases/" (release.id) } {
+                    input name="name" required value=(release.name) aria-label="release name";
+                    " " button { "Rename" }
+                }
+                form.inline method="post" action={ "releases/" (release.id) } {
+                    button name="delete" value="1" { "Delete release" }
+                }
+                form.inline method="post" action={ "releases/" (release.id) } {
                     @if release.released_at.is_some() { button name="ship" value="planned" { "Reopen release" } }
                     @else { button name="ship" value="released" { "Mark released" } }
                 }
@@ -197,14 +225,14 @@ async fn update(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, 
         "" => None,
         key => Some(tracker.issue(&ctx, key).await?.id),
     };
-    let org_id = ctx.org_id;
+    let (org_id, deleted) = (ctx.org_id, form.delete.is_some());
     tracker
         .db
         .call(move |conn| store::atomic(conn, |tx| change(tx, org_id, id, &form, issue)))
         .await?
         .map_err(|message| Failure::bad_request(&message))?;
     tracker.shell.publish(org_id, "issues");
-    Ok(Redirect::to(&ctx.href(&format!("/releases/{id}"))))
+    Ok(Redirect::to(&ctx.href(&if deleted { "/releases".to_owned() } else { format!("/releases/{id}") })))
 }
 
 #[cfg(test)]
@@ -226,7 +254,7 @@ mod tests {
         assert!(create(&conn, 1, "v2", "next week").is_err());
         assert!(create(&conn, 1, "v2", "2026-13-01").is_err());
         assert!(create(&conn, 2, "v1", "").is_ok());
-        let none = Act { add: String::new(), remove: None, ship: None };
+        let none = Act { add: String::new(), name: None, delete: None, remove: None, ship: None };
         assert!(change(&conn, 1, id, &none, Some(1)).is_ok());
         assert!(change(&conn, 1, id, &none, Some(1)).is_ok());
         assert!(change(&conn, 1, id, &none, Some(2)).is_ok());
@@ -237,8 +265,16 @@ mod tests {
         assert!(change(&conn, 1, id, &ship, None).is_ok());
         let all = releases(&conn, 1).unwrap();
         assert_eq!((all[0].issues, all[0].done, all[0].released_at), (2, 1, first));
-        assert!(change(&conn, 1, id, &Act { add: String::new(), remove: Some(1), ship: Some("planned".to_owned()) }, None).is_ok());
+        assert!(change(&conn, 1, id, &Act { add: String::new(), name: None, delete: None, remove: Some(1), ship: Some("planned".to_owned()) }, None).is_ok());
         let all = releases(&conn, 1).unwrap();
         assert_eq!((all[0].issues, all[0].released_at), (1, None));
+        let rename = |name: &str| Act { add: String::new(), name: Some(name.to_owned()), delete: None, remove: None, ship: None };
+        assert!(change(&conn, 1, id, &rename(" v1.0 "), None).is_ok());
+        assert!(change(&conn, 1, id, &rename(""), None).is_err());
+        assert!(create(&conn, 1, "v3", "").is_ok());
+        assert!(change(&conn, 1, id, &rename("V3"), None).is_err());
+        assert_eq!(releases(&conn, 1).unwrap().iter().filter(|r| r.name == "v1.0").count(), 1);
+        assert!(change(&conn, 1, id, &Act { delete: Some("1".to_owned()), ..rename("x") }, None).is_ok());
+        assert_eq!(releases(&conn, 1).unwrap().len(), 1);
     }
 }
