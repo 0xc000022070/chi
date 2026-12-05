@@ -29,7 +29,7 @@ pub use find::Item;
 pub use markdown::{autolink, identifiers, markdown};
 pub use oauth::bearer;
 pub use store::{Person, Repo, SessionUser};
-pub use ui::{glyph, hub_page, org_page, repo_glyph};
+pub use ui::{APPS, glyph, hub_page, org_page, repo_glyph};
 pub use web::{Visit, session_hash, visit};
 
 #[derive(Debug)]
@@ -227,7 +227,9 @@ pub struct Ctx {
     pub user_id: i64,
     pub email: String,
     pub role: Role,
-    pub space: &'static str,
+    pub app: &'static str,
+    pub apps: Vec<&'static str>,
+    pub welcome: bool,
     pub pins: Vec<Pin>,
 }
 

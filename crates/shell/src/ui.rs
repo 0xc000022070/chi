@@ -185,7 +185,13 @@ main:has(.board){max-width:none}
 #drawer details summary{min-height:32px;padding:0 12px;font-weight:500;color:var(--ink);border-radius:6px}
 #drawer details summary:hover{background:var(--surface)}
 #drawer details a{padding-left:28px}
-#drawer .space label{margin:0}#drawer .space select{height:36px;width:100%;font-size:14px}
+#drawer .apps{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:8px}
+#drawer .apps a{gap:6px;justify-content:center;border:1px solid var(--line);font-size:13px}
+#drawer .apps a:first-child{grid-column:1/-1}
+#drawer .apps i{width:8px;height:8px;border-radius:2px;background:var(--app)}
+#drawer a[aria-current]{box-shadow:inset 2px 0 var(--app,var(--accent))}
+#drawer .apps a[aria-current]{box-shadow:none;border-color:var(--app,var(--muted));background:color-mix(in srgb,var(--app,var(--muted)) 18%,transparent)}
+.tracker{--app:#5e6ad2}.errors{--app:#ff4a1f}.cicd{--app:#2ec4b6}.agents{--app:#f2b33d}
 #drawer #pin button{height:36px;font-size:14px}
 body.tracker{--accent:#5e6ad2;--link:#9aa2ff}
 body.tracker button.primary{background:#5e6ad2;border-color:#5e6ad2}
@@ -234,8 +240,8 @@ form.plan input.big{width:100%;padding:4px 0;border:0;background:none;font-size:
 .bulk{left:8px;right:8px;transform:none;overflow-x:auto}.bulk>*{flex:none}
 .milestone{grid-template-columns:1fr auto auto}.milestone>:nth-child(3){display:none}}
 @media(min-width:900px){
-body.tracker,body.ops,body.all{padding-left:244px}
-body.tracker>nav,body.ops>nav,body.all>nav{display:none}
+body.org{padding-left:244px}
+body.org>nav{display:none}
 #drawer{width:244px;transform:none;visibility:visible;padding:10px 8px 24px;background:var(--bg)}
 #scrim{display:none}
 #drawer a,#drawer [aria-disabled]{height:30px;font-size:14px;padding:0 10px}
@@ -371,50 +377,52 @@ pub fn hub_page(title: &str, signed_in: bool, body: Markup) -> Html<String> {
     )
 }
 
-pub const SPACES: [(&str, &str); 3] = [
-    ("tracker", "Tracker"),
-    ("ops", "Ops"),
-    ("all", "Everything"),
+pub const APPS: [(&str, &str, &str); 4] = [
+    ("tracker", "Tracker", "my-issues"),
+    ("errors", "Errors", "bugs"),
+    ("cicd", "CI/CD", "builds"),
+    ("agents", "Agents", "agents"),
 ];
+
+/// The apps a saved focus turns on, in display order. A focus that names none turns on all of them.
+pub fn enabled(saved: &str) -> Vec<&'static str> {
+    let ids = || APPS.iter().map(|(id, ..)| *id);
+    let picked: Vec<_> = ids().filter(|id| saved.split(',').any(|name| name == *id)).collect();
+    if picked.is_empty() { ids().collect() } else { picked }
+}
+
+/// The app a page of an org belongs to. Shared pages belong to none, unless only one app is on.
+pub fn app_of(path: &str, apps: &[&'static str]) -> &'static str {
+    match path.split('/').next().unwrap_or("") {
+        "" | "activity" | "search" | "settings" | "setup" | "customize" => match apps {
+            [only] => only,
+            _ => "",
+        },
+        "bugs" => "errors",
+        "builds" | "runs" | "devices" => "cicd",
+        "agents" => "agents",
+        _ => "tracker",
+    }
+}
 
 type Links = &'static [(&'static str, &'static str)];
 
 const YOU: Links = &[
-    (".", "Home"),
+    (".", "Overview"),
     ("activity", "Activity"),
     ("inbox", "Inbox"),
     ("search", "Search"),
-];
-const WORK: Links = &[
-    ("my-issues", "My issues"),
-    ("issues", "All issues"),
-    ("plans", "Projects"),
-    ("initiatives", "Initiatives"),
-    ("pulse", "Pulse"),
-    ("insights", "Insights"),
-    ("dashboards", "Dashboards"),
-    ("customers", "Customers"),
-    ("releases", "Releases"),
-    ("projects", "Teams"),
-    ("views", "Views"),
-    ("docs", "Docs"),
-];
-const OPS: Links = &[
-    ("bugs", "Bugs"),
-    ("builds", "Builds"),
-    ("runs", "Runs"),
-    ("agents", "Agents"),
-    ("devices", "Devices"),
 ];
 const ORG: Links = &[
     ("labels", "Labels"),
     ("templates", "Templates"),
     ("settings", "Settings"),
     ("setup", "Setup"),
+    ("customize", "Customize"),
 ];
 
-fn sections(space: &str) -> Vec<(&'static str, Links)> {
-    match space {
+fn sections(app: &str) -> Vec<(&'static str, Links)> {
+    match app {
         "tracker" => vec![
             ("", &[("inbox", "Inbox"), ("my-issues", "My issues")]),
             (
@@ -434,13 +442,18 @@ fn sections(space: &str) -> Vec<(&'static str, Links)> {
                 ],
             ),
         ],
-        "ops" => vec![("", &YOU[..2]), ("Ops", OPS)],
-        _ => vec![("You", YOU), ("Work", WORK), ("Ops", OPS)],
+        "errors" => vec![
+            ("", &[("bugs", "Open"), ("bugs?status=resolved", "Resolved"), ("bugs?status=ignored", "Ignored")]),
+            ("Setup", &[("bugs/projects", "Projects and keys")]),
+        ],
+        "cicd" => vec![("", &[("builds", "Builds"), ("runs", "Runs"), ("devices", "Devices")])],
+        "agents" => vec![("", &[("agents", "Jobs")])],
+        _ => vec![("", YOU)],
     }
 }
 
-fn tabs(space: &str) -> Links {
-    match space {
+fn tabs(app: &str) -> Links {
+    match app {
         "tracker" => &[
             ("inbox", "Inbox"),
             ("my-issues", "My issues"),
@@ -464,11 +477,11 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
     frame(
         title,
         &ctx.href("/"),
-        ctx.space,
+        &format!("org {}", ctx.app),
         html! {
             button #menu type="button" aria-label="menu" aria-controls="drawer" aria-expanded="false" { i {} i {} i {} }
             b { a href="/" { (ctx.org_name) } }
-            @for (href, name) in tabs(ctx.space) { a href=(href) { (name) } }
+            @for (href, name) in tabs(ctx.app) { a href=(href) { (name) } }
         },
         body,
         html! {
@@ -479,7 +492,17 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                     button #find type="button" aria-label="search" title="Search (Ctrl K)" { "⌕" }
                     a.compose href="issues/new" aria-label="new issue" title="New issue (c)" { "+" }
                 }
-                @for (section, links) in sections(ctx.space) {
+                @if ctx.apps.len() > 1 {
+                    div.apps {
+                        a href="." { "Overview" }
+                        @for (id, name, href) in APPS {
+                            @if ctx.apps.contains(&id) {
+                                a.(id) href=(href) aria-current=[(ctx.app == id).then_some("page")] { i {} (name) }
+                            }
+                        }
+                    }
+                }
+                @for (section, links) in sections(ctx.app) {
                     @if !section.is_empty() { h3 { (section) } }
                     @for (href, name) in links { (link(ctx, href, name)) }
                 }
@@ -487,21 +510,13 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                     h3 { "Favorites" }
                     @for pin in &ctx.pins { a href=(pin.url) { (pin.name) } }
                 }
-                @if ctx.space != "ops" {
+                @if ctx.app == "tracker" {
                     h3 { "Your teams" }
                     div #teams {}
                 }
                 h3 { "Org" }
                 @for (href, name) in ORG { (link(ctx, href, name)) }
                 form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button { "Add page to favorites" } }
-                form.space method="post" action="space" {
-                    label { "Space "
-                        select name="space" onchange="this.form.submit()" {
-                            @for (name, label) in SPACES { option value=(name) selected[ctx.space == name] { (label) } }
-                        }
-                    }
-                    noscript { button { "switch" } }
-                }
                 (logout())
             }
             div #tip hidden {}
@@ -527,7 +542,7 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                     dt { kbd { "Ctrl Shift ." } } dd { "copy the git branch name of the open issue" }
                     dt { kbd { "Ctrl Shift ," } } dd { "copy the link of the open issue" }
                     dt { kbd { "e" } } dd { "edit the open issue" }
-                    @if ctx.space == "tracker" {
+                    @if ctx.app == "tracker" {
                         dt { kbd { "g" } " then " kbd { "i m p v d s" } } dd { "inbox, my issues, projects, views, docs, settings" }
                         dt { kbd { "g" } " then " kbd { "c v" } } dd { "cycles, current cycle of the team you are in" }
                         dt { kbd { "g" } " then " kbd { "e a b" } } dd { "all, active and backlog issues" }
@@ -541,4 +556,22 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
             script { (PreEscaped(LIVE)) }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_come_from_the_saved_focus_and_the_path() {
+        assert_eq!(enabled("tracker"), ["tracker"]);
+        assert_eq!(enabled("agents,errors,nope"), ["errors", "agents"]);
+        assert_eq!(enabled("all").len(), APPS.len());
+        let all = enabled("");
+        assert_eq!(app_of("bugs/3", &all), "errors");
+        assert_eq!(app_of("runs", &all), "cicd");
+        assert_eq!(app_of("issues/CHI-1", &all), "tracker");
+        assert_eq!(app_of("", &all), "");
+        assert_eq!(app_of("settings", &["tracker"]), "tracker");
+    }
 }

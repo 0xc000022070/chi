@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Result};
 
-use crate::{Pin, Role, ui::SPACES};
+use crate::{Pin, Role, ui::enabled};
 
 #[derive(Clone)]
 pub struct Org {
@@ -142,18 +142,15 @@ fn holder(
 
 /// The role a session actually carries inside `org_id`. An external sign-in only
 /// reaches its own org, never grants suite admin, and is capped at viewer unless trusted.
-pub fn space(conn: &Connection, user_id: i64, org_id: i64) -> Result<&'static str> {
-    let space: Option<String> = conn
+pub fn apps(conn: &Connection, user_id: i64, org_id: i64) -> Result<Option<Vec<&'static str>>> {
+    let saved: Option<String> = conn
         .query_row(
             "SELECT space FROM spaces WHERE user_id = ?1 AND org_id = ?2",
             (user_id, org_id),
             |row| row.get(0),
         )
         .optional()?;
-    Ok(SPACES
-        .iter()
-        .find(|(name, _)| Some(*name) == space.as_deref())
-        .map_or("all", |(name, _)| name))
+    Ok(saved.map(|saved| enabled(&saved)))
 }
 
 pub fn pins(conn: &Connection, user_id: i64, org_id: i64) -> Result<Vec<Pin>> {

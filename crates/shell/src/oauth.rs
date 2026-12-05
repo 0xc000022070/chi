@@ -385,7 +385,9 @@ pub async fn bearer(State(shell): State<Shell>, mut req: Request, next: Next) ->
             user_id: user.user_id,
             email: user.email.clone(),
             role,
-            space: "all",
+            app: "",
+            apps: crate::ui::enabled(""),
+            welcome: false,
             pins: Vec::new(),
         })
         .collect();

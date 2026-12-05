@@ -15,7 +15,7 @@ use crate::{
     scim,
     Ctx, Failure, Pending, Role, Shell, client_ip, now, oauth, secret, sha256_hex, sso,
     store::{self, Joined, Joiner, SessionUser},
-    ui::{REPO_KINDS, glyph, hub_page, org_page, repo_glyph},
+    ui::{APPS, REPO_KINDS, app_of, enabled, glyph, hub_page, org_page, repo_glyph},
     url_encode,
 };
 
@@ -127,7 +127,7 @@ impl Shell {
         let org_side = Router::new()
             .route("/pins", post(pin))
             .route("/pins/{id}/delete", post(unpin))
-            .route("/space", post(set_space))
+            .route("/customize", get(customize).post(set_apps))
             .route("/settings", get(settings))
             .route("/settings/members", post(save_member))
             .route("/settings/audit", get(audit_log))
@@ -243,25 +243,25 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
     let Ok(inner) = inner.parse() else {
         return Failure::not_found().into_response();
     };
-    let (slug, who) = (slug.to_owned(), user.clone());
+    let (slug, page, who) = (slug.to_owned(), rest.to_owned(), user.clone());
     let found = shell
         .db
         .call(move |conn| {
             let Some(org) = store::org_by_slug(conn, &slug)? else {
                 return Ok(None);
             };
-            let (role, space, pins) = match &who {
+            let (role, apps, pins) = match &who {
                 Some(user) => (
                     store::role_in(conn, user, org.id)?,
-                    store::space(conn, user.user_id, org.id)?,
+                    store::apps(conn, user.user_id, org.id)?,
                     store::pins(conn, user.user_id, org.id)?,
                 ),
-                None => (None, "all", Vec::new()),
+                None => (None, None, Vec::new()),
             };
-            Ok(Some((org, role, space, pins)))
+            Ok(Some((org, role, apps, pins)))
         })
         .await;
-    let (org, role, space, pins) = match found {
+    let (org, role, apps, pins) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return Failure::not_found().into_response(),
         Err(failure) => return failure.into_response(),
@@ -273,6 +273,8 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
     let Some(role) = role else {
         return Failure::forbidden().into_response();
     };
+    let welcome = apps.is_none();
+    let apps = apps.unwrap_or_else(|| enabled(""));
     *req.uri_mut() = inner;
     req.extensions_mut().insert(Ctx {
         org_id: org.id,
@@ -281,7 +283,9 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
         user_id: user.user_id,
         email: user.email,
         role,
-        space,
+        app: app_of(&page, &apps),
+        apps,
+        welcome,
         pins,
     });
     next.run(req).await
@@ -363,27 +367,52 @@ async fn unpin(
     Ok(Redirect::to(&ctx.href("/")))
 }
 
-#[derive(Deserialize)]
-struct SpaceForm {
-    space: String,
+async fn customize(Extension(ctx): Extension<Ctx>) -> axum::response::Html<String> {
+    org_page(
+        &ctx,
+        "customize",
+        html! {
+            h1 { @if ctx.welcome { "What do you come here for?" } @else { "Customize" } }
+            p.dim { "Pick a focus, or choose the apps one by one. This only hides apps from your menu and overview: your role still decides what you can open." }
+            form.stack method="post" action="customize" {
+                p.actions {
+                    button name="focus" value="developer" { "Developer: every app" }
+                    button name="focus" value="pm" { "Product manager: Tracker only" }
+                }
+                @for (id, name, _) in APPS {
+                    label { input type="checkbox" name="app" value=(id) checked[ctx.apps.contains(&id)]; " " (name) }
+                }
+                button.primary { "Save" }
+            }
+        },
+    )
 }
 
-async fn set_space(
+async fn set_apps(
     State(shell): State<Shell>,
     Extension(ctx): Extension<Ctx>,
-    Form(form): Form<SpaceForm>,
+    Form(form): Form<Vec<(String, String)>>,
 ) -> Result<Redirect, Failure> {
-    if !crate::ui::SPACES.iter().any(|(name, _)| *name == form.space) {
-        return Err(Failure::bad_request("pick tracker, ops or all"));
+    let picked = |key: &str, value: &str| form.iter().any(|(k, v)| k == key && v == value);
+    let apps: Vec<&str> = if picked("focus", "pm") {
+        vec!["tracker"]
+    } else {
+        APPS.iter()
+            .map(|(id, ..)| *id)
+            .filter(|id| picked("focus", "developer") || picked("app", id))
+            .collect()
+    };
+    if apps.is_empty() {
+        return Err(Failure::bad_request("keep at least one app"));
     }
-    let (org_id, user_id) = (ctx.org_id, ctx.user_id);
+    let (org_id, user_id, saved) = (ctx.org_id, ctx.user_id, apps.join(","));
     shell
         .db
         .call(move |conn| {
             conn.execute(
                 "INSERT INTO spaces (user_id, org_id, space) VALUES (?1, ?2, ?3)
                  ON CONFLICT (user_id, org_id) DO UPDATE SET space = excluded.space",
-                (user_id, org_id, &form.space),
+                (user_id, org_id, saved),
             )
         })
         .await?;

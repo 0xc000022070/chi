@@ -14,12 +14,12 @@ use shell::{Ctx, Failure, Item, ago, find, org_page, url_encode, utc};
 use crate::Apps;
 
 const LIMIT: i64 = 50;
-const TILES: [(&str, &str, bool); 5] = [
-    ("my open issues", "in:issues assignee:me is:open", false),
-    ("unread", "in:inbox is:unread", false),
-    ("open errors", "in:errors is:open -is:dev", true),
-    ("failed builds this week", "in:builds is:failed since:7d", true),
-    ("running agents", "in:agents is:running", false),
+const TILES: [(&str, &str, bool, &str); 5] = [
+    ("my open issues", "in:issues assignee:me is:open", false, "tracker"),
+    ("unread", "in:inbox is:unread", false, "tracker"),
+    ("open errors", "in:errors is:open -is:dev", true, "errors"),
+    ("failed builds this week", "in:builds is:failed since:7d", true, "cicd"),
+    ("running agents", "in:agents is:running", false, "agents"),
 ];
 const CHIPS: [&str; 10] = [
     "is:open",
@@ -299,11 +299,15 @@ async fn home(
     State(apps): State<Apps>,
     Extension(ctx): Extension<Ctx>,
 ) -> Result<Response, Failure> {
-    if ctx.space == "tracker" {
-        return Ok(Redirect::to(&ctx.href("/my-issues")).into_response());
+    if ctx.welcome {
+        return Ok(Redirect::to(&ctx.href("/customize")).into_response());
+    }
+    if let [only] = ctx.apps[..] {
+        let landing = shell::APPS.iter().find(|(id, ..)| *id == only).map_or("", |(.., href)| href);
+        return Ok(Redirect::to(&ctx.href(&format!("/{landing}"))).into_response());
     }
     let mut tiles = Vec::new();
-    for (name, q, alarming) in TILES {
+    for (name, q, alarming, _) in TILES.into_iter().filter(|(.., app)| ctx.apps.contains(app)) {
         let n = apps.search(&ctx, q, 100).await?.total();
         tiles.push((name, q, alarming && n > 0, n));
     }
@@ -324,26 +328,19 @@ async fn home(
         };
         pins.push((pin, found));
     }
-    let recent = apps.activity(ctx.org_id, tracker::viewer(&ctx), "", i64::MAX, 10).await?;
+    let mut recent = Vec::new();
+    for ((app, ..), only) in shell::APPS.iter().zip(FEEDS) {
+        if ctx.apps.contains(app) {
+            recent.extend(apps.activity(ctx.org_id, tracker::viewer(&ctx), only, i64::MAX, 10).await?);
+        }
+    }
+    recent.sort_by_key(|item| Reverse(item.at));
+    recent.truncate(10);
     Ok(org_page(
         &ctx,
-        "home",
+        "overview",
         html! {
-            h1 data-live="issues inbox builds agents" { "home" }
-            @if ctx.space == "all" {
-                div.tiles {
-                    @for (space, name, what) in [
-                        ("tracker", "Tracker", "Only planning, like Linear: inbox, my issues, teams with triage and cycles, projects, initiatives, views and docs."),
-                        ("ops", "Ops", "Only operations: bugs, builds, runs, agents and devices."),
-                    ] {
-                        form.tile method="post" action="space" {
-                            input type="hidden" name="space" value=(space);
-                            b { (name) } span.dim { (what) }
-                            button { "Switch to " (name) }
-                        }
-                    }
-                }
-            }
+            h1 data-live="issues inbox builds agents" { "overview" }
             div.tiles {
                 @for (name, q, hot, n) in &tiles {
                     a.tile.hot[*hot] href=(search_href(q, "")) {
@@ -377,7 +374,7 @@ mod tests {
     #[test]
     fn every_tile_and_chip_names_a_real_scope() {
         let names: Vec<&str> = scopes().map(|(name, _)| name).collect();
-        for query in TILES.iter().map(|(_, q, _)| *q).chain(CHIPS) {
+        for query in TILES.iter().map(|(_, q, ..)| *q).chain(CHIPS) {
             for term in find::tokens(query).iter().filter_map(|token| find::term(token)) {
                 if term.key == "in" {
                     assert!(names.contains(&term.values[0].as_str()), "{query}");
