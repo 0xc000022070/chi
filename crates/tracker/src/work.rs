@@ -1133,6 +1133,8 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                         label { input type="checkbox" name="member" value=(person.id) checked[members.contains(&person.id)]; " @" (person.handle()) }
                     }
                 }
+                h3 { "Import" }
+                p { a href={ "import?team=" (team.prefix) } { "Import issues from Jira, Asana, Shortcut or a CSV" } }
                 h3 { "Intake form" }
                 label { input type="checkbox" name="intake" value="1" checked[!intake.is_empty()]; " Public form anyone with the link can use to file a request into Triage" }
                 @if !intake.is_empty() {
