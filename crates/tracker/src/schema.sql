@@ -313,3 +313,21 @@ CREATE TRIGGER IF NOT EXISTS documents_au AFTER UPDATE OF title, body ON documen
   INSERT INTO documents_fts (documents_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
   INSERT INTO documents_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
 END;
+CREATE TABLE IF NOT EXISTS dashboards (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  owner INTEGER,
+  shared INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dashboard_widgets (
+  id INTEGER PRIMARY KEY,
+  dashboard_id INTEGER NOT NULL REFERENCES dashboards(id),
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  by TEXT NOT NULL DEFAULT 'status',
+  scope TEXT NOT NULL DEFAULT 'open',
+  query TEXT NOT NULL DEFAULT '',
+  sort INTEGER NOT NULL DEFAULT 0
+);

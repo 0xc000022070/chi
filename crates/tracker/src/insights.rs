@@ -5,12 +5,14 @@ use axum::{
     routing::get,
 };
 use maud::{PreEscaped, html};
-use rusqlite::{Connection, Result};
+use rusqlite::{Connection, Result, params_from_iter, types::Value};
 use serde::Deserialize;
 use shell::{Ctx, Failure, ago, markdown, now, org_page};
 
 use crate::{
     PRIORITIES, Tracker,
+    query::Compiled,
+    store::ISSUE_FROM,
     ui::{AUTOSUBMIT, status_name},
     work::{health, meter},
 };
@@ -72,10 +74,10 @@ struct Slice {
     scope: String,
 }
 
-const BY: [&str; 8] = ["status", "priority", "assignee", "team", "project", "cycle", "label", "customer"];
-const SCOPES: [&str; 3] = ["open", "completed", "all"];
+pub(crate) const BY: [&str; 8] = ["status", "priority", "assignee", "team", "project", "cycle", "label", "customer"];
+pub(crate) const SCOPES: [&str; 3] = ["open", "completed", "all"];
 
-fn slice(conn: &Connection, org_id: i64, viewer: i64, by: &str, scope: &str) -> Result<Vec<(Option<String>, i64)>> {
+pub(crate) fn slice(conn: &Connection, org_id: i64, viewer: i64, by: &str, scope: &str, only: &Compiled) -> Result<Vec<(Option<String>, i64)>> {
     let (key, join) = match by {
         "priority" => ("CAST(i.priority AS TEXT)", ""),
         "assignee" => ("CAST(i.assignee AS TEXT)", ""),
@@ -93,16 +95,24 @@ fn slice(conn: &Connection, org_id: i64, viewer: i64, by: &str, scope: &str) -> 
     };
     let sql = format!(
         "SELECT {key}, count(DISTINCT i.id) FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN plans pl ON pl.id = i.plan_id
-         LEFT JOIN cycles c ON c.id = i.cycle_id {join} WHERE i.org_id = ?1 AND {filter} AND {} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50",
-        crate::store::visible(viewer)
+         LEFT JOIN cycles c ON c.id = i.cycle_id {join} WHERE i.org_id = ?1 AND {filter} AND {}
+         AND i.id IN (SELECT i.id {ISSUE_FROM} WHERE i.org_id = ?1 AND ({})) GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50",
+        crate::store::visible(viewer),
+        only.condition
     );
-    conn.prepare(&sql)?.query_map([org_id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+    let params = std::iter::once(Value::from(org_id)).chain(only.params.iter().cloned());
+    conn.prepare(&sql)?.query_map(params_from_iter(params), |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
 }
 
-fn weekly(conn: &Connection, column: &str, org_id: i64, viewer: i64, now: i64) -> Result<Vec<i64>> {
+fn weekly(conn: &Connection, column: &str, org_id: i64, viewer: i64, now: i64, only: &Compiled) -> Result<Vec<i64>> {
     let mut weeks = vec![0; WEEKS as usize];
-    let sql = format!("SELECT (?2 - {column}) / ?3, count(*) FROM issues WHERE org_id = ?1 AND {column} > ?2 - ?3 * ?4 AND project_id NOT IN {} GROUP BY 1", crate::store::hidden(viewer));
-    for row in conn.prepare(&sql)?.query_map((org_id, now, WEEK, WEEKS), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
+    let sql = format!("SELECT (?2 - {column}) / ?3, count(*) FROM issues WHERE org_id = ?1 AND {column} > ?2 - ?3 * ?4 AND project_id NOT IN {}
+         AND id IN (SELECT i.id {ISSUE_FROM} WHERE i.org_id = ?1 AND ({})) GROUP BY 1",
+        crate::store::hidden(viewer),
+        only.condition
+    );
+    let params = [Value::from(org_id), Value::from(now), Value::from(WEEK), Value::from(WEEKS)].into_iter().chain(only.params.iter().cloned());
+    for row in conn.prepare(&sql)?.query_map(params_from_iter(params), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
         let (ago, n) = row?;
         if let Some(slot) = weeks.get_mut((WEEKS - 1 - ago) as usize) {
             *slot = n;
@@ -111,11 +121,11 @@ fn weekly(conn: &Connection, column: &str, org_id: i64, viewer: i64, now: i64) -
     Ok(weeks)
 }
 
-fn weeks(conn: &Connection, org_id: i64, viewer: i64, now: i64) -> Result<Vec<(i64, i64)>> {
-    Ok(weekly(conn, "created_at", org_id, viewer, now)?.into_iter().zip(weekly(conn, "completed_at", org_id, viewer, now)?).collect())
+pub(crate) fn weeks(conn: &Connection, org_id: i64, viewer: i64, now: i64, only: &Compiled) -> Result<Vec<(i64, i64)>> {
+    Ok(weekly(conn, "created_at", org_id, viewer, now, only)?.into_iter().zip(weekly(conn, "completed_at", org_id, viewer, now, only)?).collect())
 }
 
-fn label(by: &str, key: Option<String>, who: &crate::People) -> String {
+pub(crate) fn label(by: &str, key: Option<String>, who: &crate::People) -> String {
     match (by, key) {
         ("assignee", None) => "Unassigned".to_owned(),
         (_, None) => format!("No {by}"),
@@ -130,8 +140,9 @@ async fn insights(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>
     let (org_id, now, viewer) = (ctx.org_id, now(), crate::viewer(&ctx));
     let by = BY.into_iter().find(|b| *b == pick.by).unwrap_or("status");
     let scope = SCOPES.into_iter().find(|s| *s == pick.scope).unwrap_or("open");
-    let (rows, weeks) = tracker.db.call(move |conn| Ok((slice(conn, org_id, viewer, by, scope)?, weeks(conn, org_id, viewer, now)?))).await?;
     let who = tracker.people(org_id).await?;
+    let all = Compiled { condition: "1".to_owned(), params: Vec::new(), order: None };
+    let (rows, weeks) = tracker.db.call(move |conn| Ok((slice(conn, org_id, viewer, by, scope, &all)?, weeks(conn, org_id, viewer, now, &all)?))).await?;
     let rows: Vec<_> = rows.into_iter().map(|(key, n)| (label(by, key, &who), n)).collect();
     let top = rows.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
     let max = weeks.iter().map(|(a, b)| *a.max(b)).max().unwrap_or(0).max(1);
@@ -186,26 +197,31 @@ mod tests {
             "CREATE TABLE projects (id INTEGER PRIMARY KEY, prefix TEXT, name TEXT, private INTEGER DEFAULT 0);
              CREATE TABLE team_members (project_id INTEGER, user_id INTEGER);
              CREATE TABLE plans (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE milestones (id INTEGER PRIMARY KEY, name TEXT);
              CREATE TABLE cycles (id INTEGER PRIMARY KEY, number INTEGER);
              CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT);
              CREATE TABLE issue_labels (issue_id INTEGER, label_id INTEGER);
-             CREATE TABLE issues (id INTEGER PRIMARY KEY, org_id INTEGER, project_id INTEGER, plan_id INTEGER, cycle_id INTEGER, status TEXT, priority INTEGER, assignee INTEGER, created_at INTEGER, completed_at INTEGER);
+             CREATE TABLE issues (id INTEGER PRIMARY KEY, org_id INTEGER, project_id INTEGER, plan_id INTEGER, cycle_id INTEGER, status TEXT, priority INTEGER, assignee INTEGER, created_at INTEGER, completed_at INTEGER, milestone_id INTEGER, parent_id INTEGER);
              INSERT INTO projects VALUES (1, 'CORE', 'Core', 0);
              INSERT INTO cycles VALUES (1, 4);
              INSERT INTO labels VALUES (1, 'bug'), (2, 'ui');
              INSERT INTO issue_labels VALUES (1, 1), (2, 1), (2, 2);
-             INSERT INTO issues VALUES (1, 1, 1, NULL, 1, 'done', 2, NULL, 1000000 - 100, 1000000 - 50),
+             INSERT INTO issues (id, org_id, project_id, plan_id, cycle_id, status, priority, assignee, created_at, completed_at) VALUES (1, 1, 1, NULL, 1, 'done', 2, NULL, 1000000 - 100, 1000000 - 50),
                                        (2, 1, 1, NULL, NULL, 'todo', 1, 7, 1000000 - 604800 - 1, NULL),
                                        (3, 2, 1, NULL, NULL, 'todo', 1, 7, 1000000 - 100, NULL);",
         )
         .unwrap();
-        let s = |by, scope| slice(&conn, 1, crate::store::EVERYONE, by, scope).unwrap();
+        let all = Compiled { condition: "1".to_owned(), params: Vec::new(), order: None };
+        let s = |by, scope| slice(&conn, 1, crate::store::EVERYONE, by, scope, &all).unwrap();
         assert_eq!(s("priority", "open"), [(Some("1".to_owned()), 1)]);
         assert_eq!(s("label", "all"), [(Some("bug".to_owned()), 2), (Some("ui".to_owned()), 1)]);
         assert_eq!(s("cycle", "all"), [(None, 1), (Some("CORE cycle 4".to_owned()), 1)]);
         assert_eq!(s("status", "completed"), [(Some("done".to_owned()), 1)]);
         assert_eq!(s("x; DROP TABLE issues", "all").len(), 2);
-        let w = weeks(&conn, 1, crate::store::EVERYONE, 1_000_000).unwrap();
+        let w = weeks(&conn, 1, crate::store::EVERYONE, 1_000_000, &all).unwrap();
         assert_eq!((w[11], w[10]), ((1, 1), (1, 0)));
+        let urgent = Compiled { condition: "i.priority = ?".to_owned(), params: vec![Value::from(1)], order: None };
+        assert_eq!(slice(&conn, 1, crate::store::EVERYONE, "status", "all", &urgent).unwrap(), [(Some("todo".to_owned()), 1)]);
+        assert_eq!(weeks(&conn, 1, crate::store::EVERYONE, 1_000_000, &urgent).unwrap()[10], (1, 0));
     }
 }
