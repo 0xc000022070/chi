@@ -524,7 +524,8 @@ async fn inbox(
             @else { form method="post" action="inbox/read" { button { "mark all read" } } }
             @for item in &items {
                 div.row {
-                    strong { a href={ "issues/" (item.issue) } { (item.issue) } " " (item.title) }
+                    @if let Some((id, name)) = &item.plan { strong { a href={ "plans/" (id) } { (name) } } }
+                    @else { strong { a href={ "issues/" (item.issue) } { (item.issue) } " " (item.title) } }
                     span { "@" (if item.actor.is_none() { "chi".to_owned() } else { who.name(item.actor) }) " " (item.text) " · " (ago(item.created_at)) }
                     form.inline method="post" action="inbox/read" {
                         input type="hidden" name="id" value=(item.id);

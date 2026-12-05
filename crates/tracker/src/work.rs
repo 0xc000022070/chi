@@ -39,6 +39,7 @@ pub fn routes() -> Router<Tracker> {
         .route("/plans/{id}/milestones", post(change_milestone))
         .route("/plans/{id}/dependencies", post(depend))
         .route("/plans/{id}/copy", post(copy_plan))
+        .route("/plans/{id}/subscribe", post(subscribe_plan))
 }
 
 const STATUS_COLORS: [(&str, &str); 8] = [
@@ -849,14 +850,34 @@ async fn save_plan(
     ctx.require(Role::Maintainer)?;
     let who = tracker.people(ctx.org_id).await?;
     let lead = who.find(&fields.lead).map(|person| person.id);
-    let (org_id, id) = (ctx.org_id, id.map(|Path(id)| id));
+    let (org_id, id, user) = (ctx.org_id, id.map(|Path(id)| id), ctx.user_id);
     let saved = tracker
         .db
-        .call(move |conn| store::atomic(conn, |tx| plans::save(tx, org_id, id, &fields, lead)))
+        .call(move |conn| store::atomic(conn, |tx| plans::save_by(tx, org_id, id, &fields, lead, user)))
         .await?
         .map_err(|message| Failure::bad_request(&message))?;
     tracker.shell.publish(org_id, "issues");
     Ok(Redirect::to(&ctx.href(&format!("/plans/{saved}"))))
+}
+
+#[derive(Deserialize)]
+struct On {
+    #[serde(default)]
+    on: String,
+}
+
+async fn subscribe_plan(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Path(id): Path<i64>, Form(form): Form<On>) -> Result<Redirect, Failure> {
+    let (org_id, viewer, user, on) = (ctx.org_id, crate::viewer(&ctx), ctx.user_id, form.on == "1");
+    tracker
+        .db
+        .call(move |conn| match plans::plan(conn, org_id, id, viewer)? {
+            Some(_) => plans::subscribe(conn, id, user, on).map(|()| true),
+            None => Ok(false),
+        })
+        .await?
+        .then_some(())
+        .ok_or_else(Failure::not_found)?;
+    Ok(Redirect::to(&ctx.href(&format!("/plans/{id}"))))
 }
 
 async fn copy_plan(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Path(id): Path<i64>) -> Result<Redirect, Failure> {
@@ -879,10 +900,17 @@ async fn plan(
     Query(display): Query<Display>,
 ) -> Result<Html<String>, Failure> {
     let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
-    let (plan, updates, teams, milestones, dependencies) = tracker
+    let user = ctx.user_id;
+    let (plan, updates, teams, milestones, (dependencies, subscribed)) = tracker
         .db
         .call(move |conn| {
-            Ok((plans::plan(conn, org_id, id, viewer)?, plans::updates(conn, id)?, store::projects(conn, org_id, viewer)?, plans::milestones(conn, id, viewer)?, plans::dependencies(conn, id)?))
+            Ok((
+                plans::plan(conn, org_id, id, viewer)?,
+                plans::updates(conn, id)?,
+                store::projects(conn, org_id, viewer)?,
+                plans::milestones(conn, id, viewer)?,
+                (plans::dependencies(conn, id)?, plans::subscribed(conn, id, user)?),
+            ))
         })
         .await?;
     let plan = plan.ok_or_else(Failure::not_found)?;
@@ -895,7 +923,12 @@ async fn plan(
         &ctx,
         &plan.name,
         html! {
-            p.dim { a href="plans" { "Projects" } " › " (plan.name) }
+            p.dim {
+                a href="plans" { "Projects" } " › " (plan.name) " "
+                form.inline method="post" action={ (base) "/subscribe" } {
+                    @if subscribed { button.link name="on" value="0" { "unsubscribe" } } @else { button.link name="on" value="1" { "subscribe" } }
+                }
+            }
             div.split data-live="issues" {
                 div {
                     form.plan.auto method="post" action=(base) {

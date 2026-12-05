@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS plan_updates (
   created_at INTEGER NOT NULL,
   linear_id TEXT UNIQUE
 );
+CREATE TABLE IF NOT EXISTS plan_subscriptions (
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  PRIMARY KEY (plan_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS plan_blocks (
   plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
   blocked_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,

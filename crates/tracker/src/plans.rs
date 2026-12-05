@@ -348,6 +348,48 @@ pub fn post_update(
         "INSERT INTO plan_updates (plan_id, author, health, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         (plan_id, author, health, body.trim(), at),
     )?;
+    subscribe(conn, plan_id, author, true)?;
+    tell(conn, org_id, plan_id, author, &format!("posted a project update: {}", health.replace('_', " ")))?;
+    Ok(())
+}
+
+pub fn save_by(conn: &Connection, org_id: i64, id: Option<i64>, fields: &PlanFields, lead: Option<i64>, actor: i64) -> Result<i64, Problem> {
+    let status = |id: i64| conn.query_row("SELECT status FROM plans WHERE id = ?1 AND org_id = ?2", (id, org_id), |row| row.get::<_, String>(0)).optional();
+    let old = id.map(status).transpose()?.flatten();
+    let saved = save(conn, org_id, id, fields, lead)?;
+    if id.is_none() {
+        for user in [Some(actor), lead].into_iter().flatten() {
+            subscribe(conn, saved, user, true)?;
+        }
+    }
+    if let (Some(old), Some(new)) = (old, status(saved)?)
+        && old != new
+    {
+        tell(conn, org_id, saved, actor, &format!("moved the project to {}", new.replace('_', " ")))?;
+    }
+    Ok(saved)
+}
+
+pub fn subscribed(conn: &Connection, plan_id: i64, user: i64) -> Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM plan_subscriptions WHERE plan_id = ?1 AND user_id = ?2)", (plan_id, user), |row| row.get(0))
+}
+
+pub fn subscribe(conn: &Connection, plan_id: i64, user: i64, on: bool) -> Result<()> {
+    if on {
+        conn.execute("INSERT OR IGNORE INTO plan_subscriptions (plan_id, user_id) VALUES (?1, ?2)", (plan_id, user))?;
+    } else {
+        conn.execute("DELETE FROM plan_subscriptions WHERE plan_id = ?1 AND user_id = ?2", (plan_id, user))?;
+    }
+    Ok(())
+}
+
+fn tell(conn: &Connection, org_id: i64, plan_id: i64, actor: i64, text: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO notifications (org_id, user_id, plan_id, actor, text, created_at)
+         SELECT ?1, s.user_id, ?2, ?3, ?4, ?5 FROM plan_subscriptions s WHERE s.plan_id = ?2 AND s.user_id != ?3
+         AND NOT EXISTS (SELECT 1 FROM muted m WHERE m.org_id = ?1 AND m.user_id = s.user_id AND m.kind = 'projects')",
+        (org_id, plan_id, actor, text, now()),
+    )?;
     Ok(())
 }
 
@@ -391,5 +433,23 @@ mod tests {
         assert_eq!(names(2), [("a".to_owned(), false), ("c".to_owned(), true)]);
         assert!(depend(&conn, 1, 2, 1, false, false).is_ok());
         assert_eq!(names(1), []);
+    }
+
+    #[test]
+    fn subscribers_hear_about_status_and_updates_but_not_their_own() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute("INSERT INTO muted (org_id, user_id, kind) VALUES (1, 2, 'projects')", []).unwrap();
+        let mut fields = PlanFields { name: "Launch".to_owned(), status: "planned".to_owned(), ..PlanFields::default() };
+        let id = save_by(&conn, 1, None, &fields, Some(2), 1).ok().unwrap();
+        assert!(subscribed(&conn, id, 1).unwrap() && subscribed(&conn, id, 2).unwrap());
+        subscribe(&conn, id, 3, true).unwrap();
+        fields.status = "in_progress".to_owned();
+        save_by(&conn, 1, Some(id), &fields, Some(2), 1).ok().unwrap();
+        save_by(&conn, 1, Some(id), &fields, Some(2), 1).ok().unwrap();
+        assert!(post_update(&conn, 1, id, 3, "at_risk", "late").is_ok());
+        let sent: Vec<(i64, String)> = conn.prepare("SELECT user_id, text FROM notifications WHERE plan_id IS NOT NULL ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(sent, [(3, "moved the project to in progress".to_owned()), (1, "posted a project update: at risk".to_owned())]);
     }
 }

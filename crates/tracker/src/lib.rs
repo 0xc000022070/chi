@@ -320,6 +320,7 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("projects", "intake_token", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "parent_id", "INTEGER"),
         ("projects", "triage_rules", "TEXT NOT NULL DEFAULT ''"),
+        ("notifications", "plan_id", "INTEGER REFERENCES plans(id) ON DELETE CASCADE"),
         ("projects", "auto_close_months", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "auto_archive_months", "INTEGER NOT NULL DEFAULT 0"),
         ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),

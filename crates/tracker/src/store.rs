@@ -910,11 +910,12 @@ pub fn notify(
     Ok(())
 }
 
-pub const NOTICES: [(&str, &str); 4] = [
+pub const NOTICES: [(&str, &str); 5] = [
     ("assigned", "Issues assigned to me"),
     ("mentioned", "Mentions"),
     ("commented", "Comments on issues I subscribe to"),
     ("updated", "Changes to issues I subscribe to"),
+    ("projects", "Updates to projects I subscribe to"),
 ];
 
 pub fn muted(conn: &Connection, org_id: i64, user: i64) -> Result<Vec<String>> {
@@ -1610,6 +1611,7 @@ pub struct Notification {
     pub created_at: i64,
     pub read: bool,
     pub snoozed: bool,
+    pub plan: Option<(i64, String)>,
 }
 
 pub fn notifications(
@@ -1621,8 +1623,8 @@ pub fn notifications(
     limit: i64,
 ) -> Result<Vec<Notification>> {
     conn.prepare(&format!(
-        "SELECT n.id, coalesce(p.prefix || '-' || i.number, ''), coalesce(i.title, ''), n.actor, n.text, n.created_at, n.read_at IS NOT NULL, n.snoozed_until > unixepoch()
-         FROM notifications n LEFT JOIN issues i ON i.id = n.issue_id LEFT JOIN projects p ON p.id = i.project_id
+        "SELECT n.id, coalesce(p.prefix || '-' || i.number, ''), coalesce(i.title, ''), n.actor, n.text, n.created_at, n.read_at IS NOT NULL, n.snoozed_until > unixepoch(), pl.id, pl.name
+         FROM notifications n LEFT JOIN issues i ON i.id = n.issue_id LEFT JOIN projects p ON p.id = i.project_id LEFT JOIN plans pl ON pl.id = n.plan_id
          WHERE n.org_id = ?1 AND n.user_id = ?2 AND {} AND (NOT ?3 OR (n.read_at IS NULL AND n.snoozed_until <= unixepoch())) ORDER BY n.id DESC LIMIT ?4",
         seen(viewer)
     ))?
@@ -1636,6 +1638,7 @@ pub fn notifications(
             created_at: row.get(5)?,
             read: row.get(6)?,
             snoozed: row.get(7)?,
+            plan: row.get::<_, Option<i64>>(8)?.zip(row.get::<_, Option<String>>(9)?),
         })
     })?
     .collect()
@@ -1657,7 +1660,7 @@ mod tests {
         crate::migrate_conn(&conn).unwrap();
         conn.execute_batch("INSERT INTO projects (org_id, prefix, name, created_at) VALUES (1, 'ENG', 'Eng', 0); INSERT INTO issues (org_id, project_id, number, title, created_at, updated_at) VALUES (1, 1, 1, 'a', 0, 0);").unwrap();
         mute(&conn, 1, 7, &["assigned".to_owned()]).unwrap();
-        assert_eq!(muted(&conn, 1, 7).unwrap().len(), 3);
+        assert_eq!(muted(&conn, 1, 7).unwrap().len(), 4);
         notify(&conn, 1, &[7, 8], 1, None, "a", "commented").unwrap();
         notify(&conn, 1, &[7], 1, None, "b", "assigned").unwrap();
         let sent: Vec<(i64, String)> = conn.prepare("SELECT user_id, text FROM notifications ORDER BY id").unwrap().query_map([], |r| r.try_into()).unwrap().map(Result::unwrap).collect();
