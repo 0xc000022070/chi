@@ -236,6 +236,19 @@ pub fn set_access(conn: &Connection, project_id: i64, private: bool, members: &[
     Ok(())
 }
 
+pub fn sync_groups(conn: &Connection, org_id: i64, groups: &[(String, Vec<i64>)]) -> Result<()> {
+    for (name, members) in groups {
+        let teams: Vec<(i64, bool)> = conn
+            .prepare("SELECT id, private FROM projects WHERE org_id = ?1 AND (prefix = ?2 COLLATE NOCASE OR name = ?2 COLLATE NOCASE)")?
+            .query_map((org_id, name), |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_>>()?;
+        for (team, private) in teams {
+            set_access(conn, team, private, members)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn issues(
     conn: &Connection,
     org_id: i64,

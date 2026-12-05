@@ -110,3 +110,15 @@ CREATE TABLE IF NOT EXISTS scim_users (
     external_id TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (org_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS scim_groups (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL,
+    display_name TEXT NOT NULL COLLATE NOCASE,
+    external_id TEXT NOT NULL DEFAULT '',
+    UNIQUE (org_id, display_name)
+);
+CREATE TABLE IF NOT EXISTS scim_group_members (
+    group_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);

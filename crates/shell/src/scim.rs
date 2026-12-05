@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::{Ctx, Failure, Role, Shell, secret, sha256_hex, store, web::once};
 
 const USER: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+const GROUP: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
 const LIST: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 const ERROR: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 const VISIBLE: &str = "u.kind = 'human' AND (s.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = ?1 AND m.user_id = u.id))";
@@ -31,6 +32,8 @@ pub fn routes() -> Router<Shell> {
         .route("/scim/v2/ServiceProviderConfig", get(config))
         .route("/scim/v2/Users", get(list).post(create))
         .route("/scim/v2/Users/{id}", get(read).put(replace).patch(patch).delete(remove))
+        .route("/scim/v2/Groups", get(groups).post(create_group))
+        .route("/scim/v2/Groups/{id}", get(read_group).put(replace_group).patch(patch_group).delete(remove_group))
 }
 
 fn reply(status: StatusCode, body: Value) -> Response {
@@ -195,10 +198,16 @@ async fn create(State(shell): State<Shell>, headers: HeaderMap, Json(body): Json
     Ok(reply(StatusCode::CREATED, created))
 }
 
+type Lookup = fn(&Connection, &str, i64, i64) -> rusqlite::Result<Option<Value>>;
+
+async fn fetch(shell: &Shell, headers: &HeaderMap, id: i64, lookup: Lookup, missing: &str) -> Reply {
+    let (org_id, base) = (org(shell, headers).await?, shell.url(""));
+    let found = shell.db.call(move |conn| lookup(conn, &base, org_id, id)).await.map_err(db)?;
+    found.map(|resource| reply(StatusCode::OK, resource)).ok_or_else(|| fail(StatusCode::NOT_FOUND, missing))
+}
+
 async fn read(State(shell): State<Shell>, headers: HeaderMap, Path(id): Path<i64>) -> Reply {
-    let (org_id, base) = (org(&shell, &headers).await?, shell.url(""));
-    let found = shell.db.call(move |conn| user(conn, &base, org_id, id)).await.map_err(db)?;
-    found.map(|resource| reply(StatusCode::OK, resource)).ok_or_else(|| fail(StatusCode::NOT_FOUND, "no such user"))
+    fetch(&shell, &headers, id, user, "no such user").await
 }
 
 async fn update(shell: &Shell, headers: &HeaderMap, id: i64, active: Option<bool>, external: Option<String>) -> Reply {
@@ -274,6 +283,223 @@ async fn remove(State(shell): State<Shell>, headers: HeaderMap, Path(id): Path<i
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+fn group(conn: &Connection, base: &str, org_id: i64, id: i64) -> rusqlite::Result<Option<Value>> {
+    let Some((name, external)) = conn
+        .query_row("SELECT display_name, external_id FROM scim_groups WHERE id = ?1 AND org_id = ?2", (id, org_id), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let members = conn
+        .prepare("SELECT m.user_id, u.email FROM scim_group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?1 ORDER BY m.user_id")?
+        .query_map([id], |row| {
+            let (user_id, email): (i64, String) = (row.get(0)?, row.get(1)?);
+            Ok(json!({ "value": user_id.to_string(), "display": email, "$ref": format!("{base}/scim/v2/Users/{user_id}") }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some(json!({
+        "schemas": [GROUP],
+        "id": id.to_string(),
+        "externalId": external,
+        "displayName": name,
+        "members": members,
+        "meta": { "resourceType": "Group", "location": format!("{base}/scim/v2/Groups/{id}") },
+    })))
+}
+
+async fn groups(State(shell): State<Shell>, headers: HeaderMap, Query(page): Query<Page>) -> Reply {
+    let org_id = org(&shell, &headers).await?;
+    let (attribute, value) = match page.filter.trim() {
+        "" => (String::new(), String::new()),
+        filter => equals(filter).ok_or_else(|| fail(StatusCode::BAD_REQUEST, "only eq filters are supported"))?,
+    };
+    let (start, count, base) = (page.start.unwrap_or(1).max(1), page.count.unwrap_or(100).min(200), shell.url(""));
+    let (total, found) = shell
+        .db
+        .call(move |conn| {
+            let ids: Vec<i64> = conn
+                .prepare(
+                    "SELECT id FROM scim_groups WHERE org_id = ?1 AND (?2 = '' OR (?2 = 'externalid' AND external_id = ?3) OR (?2 != 'externalid' AND display_name = ?3)) ORDER BY id",
+                )?
+                .query_map((org_id, &attribute, &value), |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let found = ids.iter().skip(start - 1).take(count).filter_map(|id| group(conn, &base, org_id, *id).transpose()).collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((ids.len(), found))
+        })
+        .await
+        .map_err(db)?;
+    Ok(reply(StatusCode::OK, json!({ "schemas": [LIST], "totalResults": total, "startIndex": start, "itemsPerPage": found.len(), "Resources": found })))
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Edit {
+    name: Option<String>,
+    external: Option<String>,
+    members: Option<Vec<i64>>,
+    add: Vec<i64>,
+    remove: Vec<i64>,
+}
+
+fn ids(value: &Value) -> Vec<i64> {
+    value.as_array().into_iter().flatten().filter_map(|member| member["value"].as_str().and_then(|id| id.parse().ok()).or_else(|| member["value"].as_i64())).collect()
+}
+
+fn attributes(edit: &mut Edit, path: Option<&str>, value: &Value) {
+    match path {
+        Some("displayname") => edit.name = value.as_str().map(str::to_owned),
+        Some("externalid") => edit.external = value.as_str().map(str::to_owned),
+        None => {
+            edit.name = value["displayName"].as_str().map(str::to_owned).or(edit.name.take());
+            edit.external = value["externalId"].as_str().map(str::to_owned).or(edit.external.take());
+        }
+        // ignored: other attributes are not stored in chi
+        _ => {}
+    }
+}
+
+fn group_changes(body: &Value) -> Edit {
+    let mut edit = Edit::default();
+    for operation in body["Operations"].as_array().into_iter().flatten() {
+        let (op, path, value) = (operation["op"].as_str().unwrap_or("").to_lowercase(), operation["path"].as_str().map(str::to_lowercase), &operation["value"]);
+        let filtered: Option<i64> = path.as_deref().and_then(|path| path.strip_prefix("members[")).and_then(|inner| equals(inner.trim_end_matches(']'))).and_then(|(_, id)| id.parse().ok());
+        match (op.as_str(), path.as_deref()) {
+            ("add", Some("members")) => edit.add.extend(ids(value)),
+            ("replace", Some("members")) => edit.members = Some(ids(value)),
+            ("remove", Some("members")) if ids(value).is_empty() => edit.members = Some(Vec::new()),
+            ("remove", Some("members")) => edit.remove.extend(ids(value)),
+            ("remove", _) => edit.remove.extend(filtered),
+            ("add" | "replace", path) => attributes(&mut edit, path, value),
+            // ignored: unknown operations change nothing
+            _ => {}
+        }
+    }
+    edit
+}
+
+const TAKEN: &str = "a group with this name already exists";
+
+fn name_group(tx: &Connection, org_id: i64, id: Option<i64>, edit: &Edit) -> rusqlite::Result<Result<i64, &'static str>> {
+    let id = match id {
+        Some(id) if tx.query_row("SELECT EXISTS (SELECT 1 FROM scim_groups WHERE id = ?1 AND org_id = ?2)", (id, org_id), |row| row.get(0))? => id,
+        Some(_) => return Ok(Err("no such group")),
+        None if tx.execute("INSERT OR IGNORE INTO scim_groups (org_id, display_name) VALUES (?1, ?2)", (org_id, edit.name.as_deref().unwrap_or("")))? == 0 => return Ok(Err(TAKEN)),
+        None => tx.last_insert_rowid(),
+    };
+    if let Some(name) = &edit.name {
+        if tx.query_row("SELECT EXISTS (SELECT 1 FROM scim_groups WHERE org_id = ?1 AND display_name = ?2 AND id != ?3)", (org_id, name, id), |row| row.get(0))? {
+            return Ok(Err(TAKEN));
+        }
+        tx.execute("UPDATE scim_groups SET display_name = ?2 WHERE id = ?1", (id, name))?;
+    }
+    if let Some(external) = &edit.external {
+        tx.execute("UPDATE scim_groups SET external_id = ?2 WHERE id = ?1", (id, external))?;
+    }
+    Ok(Ok(id))
+}
+
+fn write_group(conn: &mut Connection, org_id: i64, id: Option<i64>, edit: Edit) -> rusqlite::Result<Result<i64, &'static str>> {
+    let tx = conn.transaction()?;
+    let id = match name_group(&tx, org_id, id, &edit)? {
+        Ok(id) => id,
+        Err(message) => return Ok(Err(message)),
+    };
+    if edit.members.is_some() {
+        tx.execute("DELETE FROM scim_group_members WHERE group_id = ?1", [id])?;
+    }
+    for user in edit.members.iter().flatten().chain(&edit.add) {
+        tx.execute(
+            &format!("INSERT OR IGNORE INTO scim_group_members (group_id, user_id) SELECT ?2, u.id FROM users u LEFT JOIN scim_users s ON s.org_id = ?1 AND s.user_id = u.id WHERE u.id = ?3 AND {VISIBLE}"),
+            (org_id, id, user),
+        )?;
+    }
+    for user in &edit.remove {
+        tx.execute("DELETE FROM scim_group_members WHERE group_id = ?1 AND user_id = ?2", (id, user))?;
+    }
+    tx.commit()?;
+    Ok(Ok(id))
+}
+
+async fn save_group(shell: &Shell, headers: &HeaderMap, id: Option<i64>, edit: Edit) -> Reply {
+    let (org_id, base) = (org(shell, headers).await?, shell.url(""));
+    if edit.name.as_deref().is_some_and(|name| name.trim().is_empty() || name.len() > 200) {
+        return Err(fail(StatusCode::BAD_REQUEST, "displayName must be 1 to 200 characters"));
+    }
+    let resource = shell
+        .db
+        .call(move |conn| Ok(write_group(conn, org_id, id, edit)?.map(|id| group(conn, &base, org_id, id))))
+        .await
+        .map_err(db)?
+        .map_err(|message| fail(if message == TAKEN { StatusCode::CONFLICT } else { StatusCode::NOT_FOUND }, message))?
+        .map_err(|error| fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))?;
+    shell.publish(org_id, "scim-groups");
+    Ok(reply(if id.is_none() { StatusCode::CREATED } else { StatusCode::OK }, resource.unwrap_or(Value::Null)))
+}
+
+async fn create_group(State(shell): State<Shell>, headers: HeaderMap, Json(body): Json<Value>) -> Reply {
+    let name = body["displayName"].as_str().map(str::to_owned).ok_or_else(|| fail(StatusCode::BAD_REQUEST, "displayName is required"))?;
+    let edit = Edit { name: Some(name), external: body["externalId"].as_str().map(str::to_owned), members: Some(ids(&body["members"])), ..Edit::default() };
+    save_group(&shell, &headers, None, edit).await
+}
+
+async fn read_group(State(shell): State<Shell>, headers: HeaderMap, Path(id): Path<i64>) -> Reply {
+    fetch(&shell, &headers, id, group, "no such group").await
+}
+
+async fn replace_group(State(shell): State<Shell>, headers: HeaderMap, Path(id): Path<i64>, Json(body): Json<Value>) -> Reply {
+    let edit = Edit {
+        name: body["displayName"].as_str().map(str::to_owned),
+        external: body["externalId"].as_str().map(str::to_owned),
+        members: Some(ids(&body["members"])),
+        ..Edit::default()
+    };
+    save_group(&shell, &headers, Some(id), edit).await
+}
+
+async fn patch_group(State(shell): State<Shell>, headers: HeaderMap, Path(id): Path<i64>, Json(body): Json<Value>) -> Reply {
+    save_group(&shell, &headers, Some(id), group_changes(&body)).await
+}
+
+async fn remove_group(State(shell): State<Shell>, headers: HeaderMap, Path(id): Path<i64>) -> Reply {
+    let org_id = org(&shell, &headers).await?;
+    let removed = shell
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM scim_group_members WHERE group_id IN (SELECT id FROM scim_groups WHERE id = ?1 AND org_id = ?2)", (id, org_id))?;
+            let removed = tx.execute("DELETE FROM scim_groups WHERE id = ?1 AND org_id = ?2", (id, org_id))?;
+            tx.commit()?;
+            Ok(removed)
+        })
+        .await
+        .map_err(db)?;
+    if removed == 0 {
+        return Err(fail(StatusCode::NOT_FOUND, "no such group"));
+    }
+    shell.publish(org_id, "scim-groups");
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+impl Shell {
+    pub async fn scim_groups(&self, org_id: i64) -> Result<Vec<(String, Vec<i64>)>, Failure> {
+        self.db
+            .call(move |conn| {
+                let names: Vec<(i64, String)> =
+                    conn.prepare("SELECT id, display_name FROM scim_groups WHERE org_id = ?1")?.query_map([org_id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+                names
+                    .into_iter()
+                    .map(|(id, name)| {
+                        let members = conn
+                            .prepare("SELECT m.user_id FROM scim_group_members m JOIN memberships o ON o.user_id = m.user_id AND o.org_id = ?2 WHERE m.group_id = ?1")?
+                            .query_map((id, org_id), |row| row.get(0))?
+                            .collect::<rusqlite::Result<_>>()?;
+                        Ok((name, members))
+                    })
+                    .collect()
+            })
+            .await
+    }
+}
+
 pub(crate) async fn enabled(shell: &Shell, org_id: i64) -> Result<bool, Failure> {
     shell.db.call(move |conn| conn.query_row("SELECT EXISTS (SELECT 1 FROM scim_tokens WHERE org_id = ?1)", [org_id], |row| row.get(0))).await
 }
@@ -309,6 +535,15 @@ mod tests {
         assert_eq!(changes(&okta), (Some(false), Some("00u1".to_owned())));
         assert_eq!(changes(&entra), (Some(false), None));
         assert_eq!(equals(r#"userName eq "a@b.co""#), Some(("username".to_owned(), "a@b.co".to_owned())));
+    }
+
+    #[test]
+    fn group_patch_reads_okta_and_entra_shapes() {
+        let okta = json!({ "Operations": [{ "op": "replace", "value": { "id": "4", "displayName": "ENG" } }, { "op": "add", "path": "members", "value": [{ "value": "7" }] }] });
+        let entra = json!({ "Operations": [{ "op": "Remove", "path": "members[value eq \"7\"]" }, { "op": "Remove", "path": "members", "value": [{ "value": "8" }] }] });
+        assert_eq!(group_changes(&okta), Edit { name: Some("ENG".to_owned()), add: vec![7], ..Edit::default() });
+        assert_eq!(group_changes(&entra), Edit { remove: vec![7, 8], ..Edit::default() });
+        assert_eq!(group_changes(&json!({ "Operations": [{ "op": "remove", "path": "members" }] })).members, Some(Vec::new()));
     }
 
     #[test]

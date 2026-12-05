@@ -366,6 +366,7 @@ impl Tracker {
             tokio::spawn(tracker.clone().file(filings));
         }
         tokio::spawn(tracker.clone().repeat());
+        tokio::spawn(tracker.clone().follow_groups());
         let starter = tracker.shell.clone();
         tokio::spawn(async move {
             for (name, _) in agents::AGENTS {
@@ -375,6 +376,24 @@ impl Tracker {
             }
         });
         Ok(tracker)
+    }
+
+    async fn follow_groups(self) {
+        let mut live = self.shell.subscribe();
+        loop {
+            let org_id = match live.recv().await {
+                Ok((org_id, topic)) if topic == "scim-groups" => org_id,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            let synced = match self.shell.scim_groups(org_id).await {
+                Ok(groups) => self.db.call(move |conn| store::sync_groups(conn, org_id, &groups)).await,
+                Err(failure) => Err(failure),
+            };
+            if let Err(Failure(_, message)) = synced {
+                eprintln!("tracker: syncing scim groups failed: {message}");
+            }
+        }
     }
 
     async fn repeat(self) {
