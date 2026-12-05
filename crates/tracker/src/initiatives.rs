@@ -26,6 +26,7 @@ pub struct Initiative {
     pub status: String,
     pub owner: Option<i64>,
     pub target_date: String,
+    pub parent: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -40,11 +41,13 @@ pub struct Fields {
     owner: String,
     #[serde(default)]
     target_date: String,
+    #[serde(default)]
+    parent: String,
 }
 
 pub fn initiatives(conn: &Connection, org_id: i64) -> Result<Vec<Initiative>> {
     conn.prepare(
-        "SELECT id, name, description, status, owner, target_date FROM initiatives WHERE org_id = ?1
+        "SELECT id, name, description, status, owner, target_date, parent_id FROM initiatives WHERE org_id = ?1
          ORDER BY status = 'completed', target_date = '', target_date, name",
     )?
     .query_map([org_id], |row| {
@@ -55,6 +58,7 @@ pub fn initiatives(conn: &Connection, org_id: i64) -> Result<Vec<Initiative>> {
             status: row.get(3)?,
             owner: row.get(4)?,
             target_date: row.get(5)?,
+            parent: row.get(6)?,
         })
     })?
     .collect()
@@ -85,11 +89,12 @@ pub fn save(conn: &Connection, org_id: i64, id: Option<i64>, fields: &Fields, ow
     if taken.is_some_and(|taken| Some(taken) != id) {
         return Err(Problem::Invalid(format!("an initiative called {name} exists")));
     }
+    let parent = parent(conn, org_id, id, &fields.parent)?;
     match id {
         Some(id) => {
             let changed = conn.execute(
-                "UPDATE initiatives SET name = ?3, description = ?4, status = ?5, owner = ?6, target_date = ?7 WHERE org_id = ?1 AND id = ?2",
-                rusqlite::params![org_id, id, name, fields.description, status, owner, fields.target_date],
+                "UPDATE initiatives SET name = ?3, description = ?4, status = ?5, owner = ?6, target_date = ?7, parent_id = ?8 WHERE org_id = ?1 AND id = ?2",
+                rusqlite::params![org_id, id, name, fields.description, status, owner, fields.target_date, parent],
             )?;
             if changed == 0 {
                 return Err(Problem::Invalid("no such initiative".to_owned()));
@@ -98,12 +103,39 @@ pub fn save(conn: &Connection, org_id: i64, id: Option<i64>, fields: &Fields, ow
         }
         None => {
             conn.execute(
-                "INSERT INTO initiatives (org_id, name, description, status, owner, target_date, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![org_id, name, fields.description, status, owner, fields.target_date, now()],
+                "INSERT INTO initiatives (org_id, name, description, status, owner, target_date, created_at, parent_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![org_id, name, fields.description, status, owner, fields.target_date, now(), parent],
             )?;
             Ok(conn.last_insert_rowid())
         }
     }
+}
+
+fn parent(conn: &Connection, org_id: i64, id: Option<i64>, parent: &str) -> Result<Option<i64>, Problem> {
+    let Ok(parent) = parent.parse::<i64>() else { return Ok(None) };
+    let looped: Option<bool> = conn
+        .query_row(
+            "WITH RECURSIVE up(id) AS (SELECT ?2 UNION SELECT n.parent_id FROM initiatives n JOIN up ON n.id = up.id WHERE n.parent_id IS NOT NULL)
+             SELECT ifnull(?3 IN (SELECT id FROM up), 0) FROM initiatives WHERE org_id = ?1 AND id = ?2",
+            (org_id, parent, id),
+            |row| row.get(0),
+        )
+        .optional()?;
+    match looped {
+        None => Err(Problem::Invalid("no such parent initiative".to_owned())),
+        Some(true) => Err(Problem::Invalid("an initiative cannot sit inside itself".to_owned())),
+        Some(false) => Ok(Some(parent)),
+    }
+}
+
+fn under(all: &[Initiative], id: i64) -> Vec<i64> {
+    let mut found = vec![id];
+    let mut at = 0;
+    while let Some(&current) = found.get(at) {
+        found.extend(all.iter().filter(|n| n.parent == Some(current) && !found.contains(&n.id)).map(|n| n.id).collect::<Vec<_>>());
+        at += 1;
+    }
+    found
 }
 
 pub fn link(conn: &Connection, org_id: i64, id: i64, plan_id: i64, remove: bool) -> Result<(), Problem> {
@@ -144,8 +176,13 @@ async fn load(tracker: &Tracker, org_id: i64, viewer: i64) -> Result<Loaded, Fai
         .await
 }
 
-fn fields(initiative: Option<&Initiative>, who: &crate::People) -> Markup {
+fn fields(initiative: Option<&Initiative>, who: &crate::People, all: &[Initiative]) -> Markup {
+    let blocked = initiative.map(|n| under(all, n.id)).unwrap_or_default();
     html! {
+        label { "Parent " select name="parent" {
+            option value="" { "none" }
+            @for other in all.iter().filter(|other| !blocked.contains(&other.id)) { option value=(other.id) selected[initiative.is_some_and(|n| n.parent == Some(other.id))] { (other.name) } }
+        } }
         label { "Status " select name="status" { @for s in STATUSES { option value=(s) selected[initiative.map_or(s == "planned", |n| n.status == s)] { (status_name(s)) } } } }
         label { "Owner " select name="owner" {
             option value="" { "nobody" }
@@ -168,9 +205,10 @@ async fn list(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) ->
                 div.thead.initiatives { span { "Name" } span { "Projects" } span { "Owner" } span { "Target" } span { "Status" } span { "Progress" } }
                 @if all.is_empty() { p.empty { "No initiatives yet. An initiative groups projects toward a company goal, as in Linear." } }
                 @for n in &all {
-                    @let mine: Vec<&Plan> = plans.iter().filter(|plan| links.contains(&(n.id, plan.id))).collect();
+                    @let tree = under(&all, n.id);
+                    @let mine: Vec<&Plan> = plans.iter().filter(|plan| tree.iter().any(|t| links.contains(&(*t, plan.id)))).collect();
                     a.trow.initiatives href={ "initiatives/" (n.id) } {
-                        span { strong { (n.name) } }
+                        span { @if let Some(up) = all.iter().find(|p| Some(p.id) == n.parent) { span.dim { (up.name) " › " } } strong { (n.name) } }
                         span.dim { (mine.len()) }
                         span { (avatar(&who, n.owner)) }
                         span.dim { (if n.target_date.is_empty() { "—" } else { &n.target_date }) }
@@ -185,7 +223,7 @@ async fn list(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) ->
                     form.plan method="post" action="initiatives" {
                         input.big name="name" required placeholder="Initiative name" aria-label="name";
                         textarea name="description" rows="4" placeholder="What this initiative is for (Markdown)" aria-label="description" {}
-                        div.props { (fields(None, &who)) }
+                        div.props { (fields(None, &who, &all)) }
                         button { "Create initiative" }
                     }
                 }
@@ -233,27 +271,34 @@ async fn change_plans(State(tracker): State<Tracker>, Extension(ctx): Extension<
 
 async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Path(id): Path<i64>) -> Result<Html<String>, Failure> {
     let (all, links, plans) = load(&tracker, ctx.org_id, crate::viewer(&ctx)).await?;
-    let n = all.into_iter().find(|n| n.id == id).ok_or_else(Failure::not_found)?;
+    let n = all.iter().find(|n| n.id == id).ok_or_else(Failure::not_found)?;
     let who = tracker.people(ctx.org_id).await?;
     let can = ctx.role >= Role::Maintainer;
     let (mine, rest): (Vec<&Plan>, Vec<&Plan>) = plans.iter().partition(|plan| links.contains(&(id, plan.id)));
+    let tree = under(&all, id);
+    let rolled: Vec<&Plan> = plans.iter().filter(|plan| tree.iter().any(|t| links.contains(&(*t, plan.id)))).collect();
+    let children: Vec<&Initiative> = all.iter().filter(|c| c.parent == Some(id)).collect();
     Ok(org_page(
         &ctx,
         &n.name,
         html! {
             header.head {
                 span.dim { a href="initiatives" { "Initiatives" } " › " (n.name) }
-                span { (meter(progress(&mine))) " " (progress(&mine)) "%" }
+                span { (meter(progress(&rolled))) " " (progress(&rolled)) "%" }
             }
             @if can {
                 form.plan.auto method="post" action={ "initiatives/" (id) } {
                     input.big name="name" required value=(n.name) aria-label="name";
                     textarea name="description" rows="4" placeholder="What this initiative is for (Markdown)" aria-label="description" { (n.description) }
-                    div.props { (fields(Some(&n), &who)) }
+                    div.props { (fields(Some(n), &who, &all)) }
                     noscript { button { "Save" } }
                 }
             } @else {
                 div.md { (markdown(&n.description)) }
+            }
+            @if !children.is_empty() {
+                h3 { "Sub-initiatives" }
+                @for c in &children { p { a href={ "initiatives/" (c.id) } { (c.name) } " " span.dim { (status_name(&c.status)) } } }
             }
             h3 { "Projects" }
             div.table {
@@ -300,5 +345,8 @@ mod tests {
         assert_eq!(links(&conn, 1).unwrap(), vec![(id, 1)]);
         assert!(link(&conn, 1, id, 1, true).is_ok());
         assert!(links(&conn, 1).unwrap().is_empty());
+        let child = save(&conn, 1, None, &Fields { name: "Sub".to_owned(), parent: id.to_string(), ..Fields::default() }, None).ok().unwrap();
+        assert!(save(&conn, 1, Some(id), &Fields { name: "Grow".to_owned(), parent: child.to_string(), ..Fields::default() }, None).is_err());
+        assert_eq!(under(&initiatives(&conn, 1).unwrap(), id), [id, child]);
     }
 }

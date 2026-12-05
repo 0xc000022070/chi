@@ -7,7 +7,7 @@ use axum::{
 };
 use maud::{Markup, PreEscaped, html};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, ago, autolink, markdown, org_page, url_encode};
+use shell::{Ctx, Failure, Role, ago, autolink, markdown, org_page, url_encode, utc};
 
 use crate::{
     Changes, INLINE, Issue, MAX_UPLOAD, PRIORITIES, People, STATUSES, Tracker, describe, query, work,
@@ -32,6 +32,7 @@ pub(crate) const AUTOSUBMIT: &str = "document.querySelectorAll('form.auto').forE
 pub fn routes() -> Router<Tracker> {
     Router::new()
         .route("/issues", get(list).post(create))
+        .route("/issues.csv", get(export))
         .route("/issues/new", get(new_issue))
         .route("/issues/from-error/{id}", post(from_error))
         .route("/issues/{key}", get(issue).post(update))
@@ -103,6 +104,57 @@ struct Listing {
     group: String,
 }
 
+fn csv(fields: &[&str]) -> String {
+    let mut line = fields
+        .iter()
+        .map(|field| {
+            let field = if field.starts_with(['=', '+', '-', '@']) { format!("'{field}") } else { (*field).to_owned() };
+            format!("\"{}\"", field.replace('"', "\"\""))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    line.push_str("\r\n");
+    line
+}
+
+async fn export(
+    State(tracker): State<Tracker>,
+    Extension(ctx): Extension<Ctx>,
+    Query(listing): Query<Listing>,
+) -> Result<Response, Failure> {
+    let issues = tracker.list(&ctx, listing.q.as_deref().unwrap_or(""), "updated", 10_000).await?;
+    let who = tracker.people(ctx.org_id).await?;
+    let mut out = csv(&["ID", "Title", "Status", "Priority", "Assignee", "Project", "Cycle", "Estimate", "Labels", "Due Date", "Created", "Updated", "Completed", "Description"]);
+    for issue in &issues {
+        let handle = issue.assignee.and_then(|id| who.0.iter().find(|person| person.id == id)).map(|person| person.handle()).unwrap_or("");
+        out.push_str(&csv(&[
+            &format!("{}-{}", issue.prefix, issue.number),
+            &issue.title,
+            &issue.status,
+            PRIORITIES.get(issue.priority as usize).copied().unwrap_or(""),
+            handle,
+            &issue.plan,
+            &issue.cycle.map(|n| n.to_string()).unwrap_or_default(),
+            &issue.estimate.map(|n| n.to_string()).unwrap_or_default(),
+            &issue.labels.join(", "),
+            &issue.due_date,
+            &utc(issue.created_at),
+            &utc(issue.updated_at),
+            &issue.completed_at.map(utc).unwrap_or_default(),
+            &issue.description,
+        ]));
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"issues.csv\""),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        out,
+    )
+        .into_response())
+}
+
 async fn list(
     State(tracker): State<Tracker>,
     Extension(ctx): Extension<Ctx>,
@@ -147,7 +199,7 @@ async fn list(
                 input type="hidden" name="layout" value=(layout);
                 @if !board { label.dim { "group by " select name="group" { @for g in work::GROUPS { option value=(g) selected[g == group] { (if g == "plan" { "project" } else { g }) } } } } }
             }
-            @if let Some(problem) = problem { p.error { (problem) } } @else { p.dim { (issues.len()) " issues · " a href="issues/new" data-key="c" { "new issue" } " · " a href="views" { "views" } } }
+            @if let Some(problem) = problem { p.error { (problem) } } @else { p.dim { (issues.len()) " issues · " a href="issues/new" data-key="c" { "new issue" } " · " a href="views" { "views" } " · " a href=(format!("issues.csv?q={}", url_encode(&q))) download { "export csv" } } }
             details.add {
                 summary { "save as view" }
                 form method="post" action="views" {
@@ -1006,4 +1058,12 @@ async fn file(
         (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
     ];
     Ok((headers, bytes).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn csv_quotes_and_defuses_formulas() {
+        assert_eq!(super::csv(&["a \"b\"", "=1+1", ""]), "\"a \"\"b\"\"\",\"'=1+1\",\"\"\r\n");
+    }
 }

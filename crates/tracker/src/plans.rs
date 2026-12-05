@@ -29,9 +29,15 @@ pub struct Plan {
     pub total: i64,
     pub started: i64,
     pub done: i64,
+    pub labels: String,
+    pub template: bool,
 }
 
 impl Plan {
+    pub fn labels(&self) -> impl Iterator<Item = &str> {
+        self.labels.split(',').map(str::trim).filter(|label| !label.is_empty())
+    }
+
     pub fn progress(&self) -> i64 {
         if self.total == 0 {
             0
@@ -68,16 +74,22 @@ pub struct PlanFields {
     pub start_date: String,
     #[serde(default)]
     pub target_date: String,
+    #[serde(default)]
+    pub labels: String,
+    #[serde(default)]
+    pub template: String,
 }
 
 const SELECT: &str = "SELECT pl.id, pl.name, pl.summary, pl.description, pl.status, pl.priority, pl.health, pl.lead,
    coalesce(t.prefix, ''), pl.start_date, pl.target_date,
    (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.project_id NOT IN {hidden} AND x.status NOT IN ('cancelled', 'duplicate')),
    (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.project_id NOT IN {hidden} AND x.status IN ('in_progress', 'in_review')),
-   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.project_id NOT IN {hidden} AND x.status = 'done')
+   (SELECT count(*) FROM issues x WHERE x.plan_id = pl.id AND x.project_id NOT IN {hidden} AND x.status = 'done'),
+   pl.labels, pl.template
  FROM plans pl LEFT JOIN projects t ON t.id = pl.team_id";
 
 fn row(row: &rusqlite::Row) -> Result<Plan> {
+    let (start_date, target_date, total, started, done) = progress(row)?;
     Ok(Plan {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -88,12 +100,18 @@ fn row(row: &rusqlite::Row) -> Result<Plan> {
         health: row.get(6)?,
         lead: row.get(7)?,
         team: row.get(8)?,
-        start_date: row.get(9)?,
-        target_date: row.get(10)?,
-        total: row.get(11)?,
-        started: row.get(12)?,
-        done: row.get(13)?,
+        start_date,
+        target_date,
+        total,
+        started,
+        done,
+        labels: row.get(14)?,
+        template: row.get(15)?,
     })
+}
+
+fn progress(row: &rusqlite::Row) -> Result<(String, String, i64, i64, i64)> {
+    Ok((row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?, row.get(13)?))
 }
 
 pub fn plans(conn: &Connection, org_id: i64, viewer: i64) -> Result<Vec<Plan>> {
@@ -138,6 +156,10 @@ pub fn save(
         return Err(Problem::Invalid(format!("a project called {name} exists")));
     }
     let at = now();
+    let mut labels: Vec<&str> = fields.labels.split(',').map(str::trim).filter(|label| !label.is_empty()).collect();
+    labels.sort_unstable_by_key(|label| label.to_lowercase());
+    labels.dedup_by_key(|label| label.to_lowercase());
+    let (labels, template) = (labels.join(", "), !fields.template.is_empty());
     let values = (
         org_id,
         name,
@@ -155,19 +177,22 @@ pub fn save(
         Some(id) => {
             conn.execute(
                 "UPDATE plans SET name = ?2, summary = ?3, description = ?4, status = ?5, priority = ?6, lead = ?7, team_id = ?8,
-                 start_date = ?9, target_date = ?10, updated_at = ?11 WHERE org_id = ?1 AND id = ?12",
+                 start_date = ?9, target_date = ?10, updated_at = ?11, labels = ?13, template = ?14 WHERE org_id = ?1 AND id = ?12",
                 rusqlite::params![
                     values.0, values.1, values.2, values.3, values.4, values.5, values.6, values.7, values.8,
-                    values.9, values.10, id
+                    values.9, values.10, id, labels, template
                 ],
             )?;
             Ok(id)
         }
         None => {
             conn.execute(
-                "INSERT INTO plans (org_id, name, summary, description, status, priority, lead, team_id, start_date, target_date, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
-                values,
+                "INSERT INTO plans (org_id, name, summary, description, status, priority, lead, team_id, start_date, target_date, created_at, updated_at, labels, template)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)",
+                rusqlite::params![
+                    values.0, values.1, values.2, values.3, values.4, values.5, values.6, values.7, values.8,
+                    values.9, values.10, labels, template
+                ],
             )?;
             Ok(conn.last_insert_rowid())
         }
@@ -326,6 +351,27 @@ pub fn post_update(
     Ok(())
 }
 
+
+pub fn copy(conn: &Connection, org_id: i64, id: i64) -> Result<Option<i64>> {
+    let Some(name) = conn.query_row("SELECT name FROM plans WHERE org_id = ?1 AND id = ?2", (org_id, id), |row| row.get::<_, String>(0)).optional()? else {
+        return Ok(None);
+    };
+    let mut copy = format!("{name} copy");
+    for n in 2.. {
+        if !conn.query_row("SELECT EXISTS (SELECT 1 FROM plans WHERE org_id = ?1 AND name = ?2 COLLATE NOCASE)", (org_id, &copy), |row| row.get::<_, bool>(0))? {
+            break;
+        }
+        copy = format!("{name} copy {n}");
+    }
+    conn.execute(
+        "INSERT INTO plans (org_id, name, summary, description, status, priority, lead, team_id, labels, created_at, updated_at)
+         SELECT org_id, ?3, summary, description, 'backlog', priority, lead, team_id, labels, ?4, ?4 FROM plans WHERE org_id = ?1 AND id = ?2",
+        (org_id, id, &copy, now()),
+    )?;
+    let new = conn.last_insert_rowid();
+    conn.execute("INSERT INTO plan_milestones (plan_id, name) SELECT ?2, name FROM plan_milestones WHERE plan_id = ?1", (id, new))?;
+    Ok(Some(new))
+}
 
 #[cfg(test)]
 mod tests {

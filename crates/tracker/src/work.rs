@@ -35,6 +35,7 @@ pub fn routes() -> Router<Tracker> {
         .route("/plans/{id}/updates", post(post_update))
         .route("/plans/{id}/milestones", post(change_milestone))
         .route("/plans/{id}/dependencies", post(depend))
+        .route("/plans/{id}/copy", post(copy_plan))
 }
 
 const STATUS_COLORS: [(&str, &str); 8] = [
@@ -723,6 +724,8 @@ struct PlanFilter {
     #[serde(default)]
     team: String,
     #[serde(default)]
+    label: String,
+    #[serde(default)]
     tab: String,
 }
 
@@ -744,22 +747,29 @@ async fn plan_list(
     let (org_id, viewer) = (ctx.org_id, crate::viewer(&ctx));
     let all = tracker.db.call(move |conn| plans::plans(conn, org_id, viewer)).await?;
     let who = tracker.people(ctx.org_id).await?;
-    let shown: Vec<&Plan> = all.iter().filter(|plan| filter.team.is_empty() || plan.team.eq_ignore_ascii_case(&filter.team)).collect();
+    let templates = filter.tab == "templates";
+    let shown: Vec<&Plan> = all
+        .iter()
+        .filter(|plan| plan.template == templates)
+        .filter(|plan| filter.team.is_empty() || plan.team.eq_ignore_ascii_case(&filter.team))
+        .filter(|plan| filter.label.is_empty() || plan.labels().any(|label| label.eq_ignore_ascii_case(&filter.label)))
+        .collect();
     Ok(org_page(
         &ctx,
         "Projects",
         html! {
             header.head {
-                h1 { "Projects" @if !filter.team.is_empty() { " " span.dim { (filter.team) } } }
+                h1 { "Projects" @if !filter.team.is_empty() { " " span.dim { (filter.team) } } @if !filter.label.is_empty() { " " span.chip { (filter.label) } } }
                 @if ctx.role >= Role::Maintainer { a.button href={ "plans/new?team=" (url_encode(&filter.team)) } data-key="c" { "New project" } }
             }
-            (tabs("plans", if filter.tab == "timeline" { "timeline" } else { "list" }, &[("list", "List"), ("timeline", "Timeline")]))
+            (tabs("plans", if matches!(filter.tab.as_str(), "timeline" | "templates") { &filter.tab } else { "list" }, &[("list", "List"), ("timeline", "Timeline"), ("templates", "Templates")]))
             @if filter.tab == "timeline" {
                 (crate::timeline::timeline(&shown, &cycles::today()))
             } @else {
                 div.table data-live="issues" {
                     div.thead { span { "Name" } span { "Health" } span { "Lead" } span { "Target" } span { "Status" } span { "Progress" } }
-                    @if shown.is_empty() { p.empty { "No projects yet. A project groups issues across teams toward a goal with a target date." } }
+                    @if shown.is_empty() && templates { p.empty { "No templates yet. Tick \"Template\" on a project to reuse its description and milestones." } }
+                    @else if shown.is_empty() { p.empty { "No projects yet. A project groups issues across teams toward a goal with a target date." } }
                     (plan_rows(&shown, &who))
                 }
             }
@@ -771,7 +781,7 @@ pub fn plan_rows(plans: &[&Plan], who: &People) -> Markup {
     html! {
         @for plan in plans {
             a.trow href={ "plans/" (plan.id) } {
-                span { strong { (plan.name) } @if !plan.summary.is_empty() { " " span.dim { (plan.summary) } } }
+                span { strong { (plan.name) } @for label in plan.labels() { " " span.chip { (label) } } @if !plan.summary.is_empty() { " " span.dim { (plan.summary) } } }
                 (health(&plan.health))
                 span { (avatar(who, plan.lead)) }
                 span.dim { (if plan.target_date.is_empty() { "—" } else { &plan.target_date }) }
@@ -797,6 +807,8 @@ fn plan_fields(plan: Option<&Plan>, who: &People, teams: &[Project], team: &str)
         } }
         label { "Start date " input type="date" name="start_date" value=(text(|p| &p.start_date)); }
         label { "Target date " input type="date" name="target_date" value=(text(|p| &p.target_date)); }
+        label { "Labels " input name="labels" value=(text(|p| &p.labels)) placeholder="comma separated"; }
+        label { input type="checkbox" name="template" value="1" checked[plan.is_some_and(|p| p.template)]; " Template" }
     }
 }
 
@@ -842,6 +854,19 @@ async fn save_plan(
         .map_err(|message| Failure::bad_request(&message))?;
     tracker.shell.publish(org_id, "issues");
     Ok(Redirect::to(&ctx.href(&format!("/plans/{saved}"))))
+}
+
+async fn copy_plan(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Path(id): Path<i64>) -> Result<Redirect, Failure> {
+    ctx.require(Role::Maintainer)?;
+    let org_id = ctx.org_id;
+    let copy = tracker
+        .db
+        .call(move |conn| store::atomic(conn, |tx| Ok(plans::copy(tx, org_id, id)?)))
+        .await?
+        .map_err(|message| Failure::bad_request(&message))?
+        .ok_or_else(Failure::not_found)?;
+    tracker.shell.publish(org_id, "issues");
+    Ok(Redirect::to(&ctx.href(&format!("/plans/{copy}"))))
 }
 
 async fn plan(
@@ -893,6 +918,12 @@ async fn plan(
                 aside {
                     h3 { "Progress" }
                     p { (meter(plan.progress())) " " (plan.progress()) "%" }
+                    @if !plan.labels.is_empty() { p { @for label in plan.labels() { a.chip href={ "plans?label=" (url_encode(label)) } { (label) } " " } } }
+                    @if can {
+                        form.inline method="post" action={ (base) "/copy" } {
+                            button.link { @if plan.template { "Create project from template" } @else { "Duplicate project" } }
+                        }
+                    }
                     p { (health(&plan.health)) }
                     h3 { "Milestones" }
                     @for m in &milestones {
