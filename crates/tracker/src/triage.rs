@@ -71,6 +71,46 @@ pub fn route(tx: &Connection, org_id: i64, who: &People, mut saved: Saved) -> Re
     Ok(saved)
 }
 
+#[derive(Default)]
+pub struct Hint {
+    pub similar: Vec<store::Issue>,
+    pub assignee: Option<i64>,
+    pub labels: Vec<String>,
+}
+
+pub fn hint(conn: &Connection, org_id: i64, issue: &store::Issue, viewer: i64) -> rusqlite::Result<Hint> {
+    let words: Vec<String> = issue.title.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(|w| format!("\"{}\"", w.to_lowercase())).collect();
+    if words.is_empty() {
+        return Ok(Hint::default());
+    }
+    let ids: Vec<i64> = conn
+        .prepare("SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?1 AND rowid != ?2 ORDER BY rank LIMIT 200")?
+        .query_map((words.join(" OR "), issue.id), |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if ids.is_empty() {
+        return Ok(Hint::default());
+    }
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut similar = store::issues(conn, org_id, &format!("i.id IN ({list}) AND i.archived_at IS NULL AND {}", store::visible(viewer)), Vec::new(), "i.id", 200)?;
+    similar.sort_by_key(|found| ids.iter().position(|id| *id == found.id));
+    similar.truncate(5);
+    let assignee = issue.assignee.is_none().then(|| most(similar.iter().filter_map(|s| s.assignee), 1)).flatten();
+    let mut labels: Vec<String> = Vec::new();
+    for label in similar.iter().flat_map(|s| s.labels.iter()) {
+        let seen = similar.iter().filter(|s| s.labels.contains(label)).count();
+        if seen >= 2 && !issue.labels.contains(label) && !labels.contains(label) {
+            labels.push(label.clone());
+        }
+    }
+    Ok(Hint { similar, assignee, labels })
+}
+
+fn most(values: impl Iterator<Item = i64>, at_least: usize) -> Option<i64> {
+    let all: Vec<i64> = values.collect();
+    let best = all.iter().copied().max_by_key(|value| (all.iter().filter(|other| *other == value).count(), -value))?;
+    (all.iter().filter(|value| **value == best).count() >= at_least).then_some(best)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +126,24 @@ mod tests {
         .ok()
         .unwrap()
         .issue
+    }
+
+    #[test]
+    fn hints_find_similar_issues_and_their_common_assignee_and_labels() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        crate::migrate_conn(&conn).unwrap();
+        conn.execute_batch("INSERT INTO projects (id, org_id, prefix, name, created_at) VALUES (1, 1, 'ENG', 'Eng', 0)").unwrap();
+        let who = People(vec![Person { id: 5, email: "ana@x.y".to_owned(), agent: false }, Person { id: 6, email: "bo@x.y".to_owned(), agent: false }]);
+        create(&mut conn, &who, serde_json::json!({ "title": "Login page crashes on Safari", "project": "ENG", "assignee": "ana@x.y", "labels": ["bug", "web"] }));
+        create(&mut conn, &who, serde_json::json!({ "title": "Login button crashes", "project": "ENG", "assignee": "ana@x.y", "labels": ["bug"] }));
+        create(&mut conn, &who, serde_json::json!({ "title": "Billing export", "project": "ENG", "assignee": "bo@x.y", "labels": ["bug"] }));
+        let fresh = create(&mut conn, &who, serde_json::json!({ "title": "login crashes!", "status": "triage", "project": "ENG" }));
+        let got = hint(&conn, 1, &fresh, 5).unwrap();
+        assert_eq!(got.similar.iter().map(|s| s.number).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!((got.assignee, got.labels.as_slice()), (Some(5), &["bug".to_owned()][..]));
+        let blank = create(&mut conn, &who, serde_json::json!({ "title": "?!", "status": "triage", "project": "ENG" }));
+        assert!(hint(&conn, 1, &blank, 5).unwrap().similar.is_empty());
     }
 
     #[test]

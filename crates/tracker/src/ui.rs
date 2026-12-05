@@ -669,6 +669,7 @@ async fn issue(
             })
         })
         .await?;
+    let hint = hint(&tracker, &issue, org_id, viewer).await?;
     let can = ctx.role >= Role::Maintainer;
     let base = format!("issues/{key}");
     Ok(org_page(
@@ -678,6 +679,7 @@ async fn issue(
             div data-live="issues" {
                 (crumbs(&issue, &detail, &who, &key))
                 h1 { (issue.title) }
+                (suggestions(&hint, &issue, &who, &base, can))
                 div.split {
                     div {
                         @if issue.description.is_empty() { p.dim { "No description." } } @else { div.md { (markdown(&issue.description)) } }
@@ -768,6 +770,45 @@ async fn issue(
         },
     )
     .into_response())
+}
+
+async fn hint(tracker: &Tracker, issue: &Issue, org_id: i64, viewer: i64) -> Result<crate::triage::Hint, Failure> {
+    if issue.status != "triage" {
+        return Ok(crate::triage::Hint::default());
+    }
+    let found = issue.clone();
+    Ok(tracker.db.call(move |conn| crate::triage::hint(conn, org_id, &found, viewer)).await?)
+}
+
+fn suggestions(hint: &crate::triage::Hint, issue: &Issue, who: &People, base: &str, can: bool) -> Markup {
+    let labels: Vec<&str> = issue.labels.iter().chain(&hint.labels).map(String::as_str).collect();
+    html! {
+        @if !hint.similar.is_empty() {
+            div.frame {
+                strong { "Triage suggestions" }
+                p.dim { "Similar issues, possible duplicates" }
+                @for similar in &hint.similar {
+                    div {
+                        (autolink(&similar.identifier())) " " (similar.title) " " (badge(&similar.status))
+                        @if can {
+                            " " form.inline method="post" action={ (base) "/relations" } {
+                                input type="hidden" name="kind" value="duplicate";
+                                input type="hidden" name="other" value=(similar.identifier());
+                                button { "mark duplicate" }
+                            }
+                        }
+                    }
+                }
+                @if can && (who.get(hint.assignee).is_some() || !hint.labels.is_empty()) {
+                    form.inline method="post" action=(base) {
+                        @if let Some(person) = who.get(hint.assignee) { input type="hidden" name="assignee" value=(person.email); "assign @" (who.name(hint.assignee)) " " }
+                        @if !hint.labels.is_empty() { input type="hidden" name="labels" value=(labels.join(", ")); "add labels " (hint.labels.join(", ")) " " }
+                        button { "apply suggestion" }
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn update(
