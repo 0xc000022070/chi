@@ -36,12 +36,13 @@ async fn page(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Qu
                 p { "Imported " (count) " issues into " a href={ "team/" (done.team) } { (done.team) } "." }
             }
             p.dim { "Upload a CSV export from Jira (Filters, Export, CSV all fields), Asana (Export, CSV), Shortcut (Settings, Export data) or any CSV with a Title column. \
+                     For GitHub Issues upload the JSON from gh issue list --state all --limit 10000 --json number,title,body,state,stateReason,labels,assignees,url. \
                      Status, priority, assignee (matched by email), labels, issue type, estimate and due date carry over. Every row is imported or none is." }
             form.settings method="post" action="import" enctype="multipart/form-data" {
                 label { "Team " select name="team" {
                     @for team in &teams { option value=(team.prefix) selected[team.prefix == done.team] { (team.name) " (" (team.prefix) ")" } }
                 } }
-                label { "CSV file " input type="file" name="file" accept=".csv,text/csv" required; }
+                label { "CSV or JSON file " input type="file" name="file" accept=".csv,text/csv,.json,application/json" required; }
                 p { button.primary { "Import" } }
             }
         },
@@ -51,7 +52,7 @@ async fn page(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Qu
 async fn import(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, mut form: Multipart) -> Result<Redirect, Failure> {
     ctx.require(Role::Maintainer)?;
     let (team, bytes) = upload(&mut form).await?;
-    let text = String::from_utf8(bytes).map_err(|_| Failure::bad_request("the file must be a UTF-8 CSV"))?;
+    let text = String::from_utf8(bytes).map_err(|_| Failure::bad_request("the file must be UTF-8"))?;
     let who = tracker.people(ctx.org_id).await?;
     let changes = rows(&text, &team, &who).map_err(|message| Failure::bad_request(&message))?;
     let (org_id, actor, key, count) = (ctx.org_id, ctx.user_id, team.clone(), changes.len());
@@ -149,7 +150,72 @@ impl Columns {
     }
 }
 
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Login {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct GitHub {
+    number: i64,
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    state: String,
+    #[serde(default, rename = "stateReason", alias = "state_reason")]
+    reason: Option<String>,
+    #[serde(default)]
+    labels: Vec<Named>,
+    #[serde(default)]
+    assignees: Vec<Login>,
+    #[serde(default, alias = "html_url")]
+    url: String,
+    pull_request: Option<serde::de::IgnoredAny>,
+}
+
+fn github(text: &str, team: &str, who: &People) -> Result<Vec<Changes>, String> {
+    let all: Vec<GitHub> = serde_json::from_str(text).map_err(|e| format!("not a GitHub issues export: {e}"))?;
+    if all.len() > MAX_ROWS {
+        return Err(format!("up to {MAX_ROWS} issues per import"));
+    }
+    Ok(all.into_iter().filter(|gh| gh.pull_request.is_none()).map(|gh| github_issue(gh, team, who)).collect())
+}
+
+fn github_issue(gh: GitHub, team: &str, who: &People) -> Changes {
+    let owner = gh.assignees.first().map(|a| a.login.as_str()).unwrap_or("");
+    let person = who.find(owner).map(|person| person.email.clone());
+    let mut footer = format!("Imported from GitHub #{} {}", gh.number, gh.url);
+    if person.is_none() && !owner.is_empty() {
+        footer.push_str(&format!(" (assignee there: {owner})"));
+    }
+    let not_planned = gh.reason.as_deref().is_some_and(|reason| reason.eq_ignore_ascii_case("not_planned"));
+    let status = match (gh.state.eq_ignore_ascii_case("closed"), not_planned) {
+        (true, true) => "cancelled",
+        (true, false) => "done",
+        _ => "todo",
+    };
+    let names: Vec<&str> = gh.labels.iter().map(|l| l.name.as_str()).collect();
+    Changes {
+        title: Some(gh.title.chars().take(500).collect()),
+        description: Some(format!("{}\n\n{}.", gh.body.unwrap_or_default(), footer.trim_end()).trim_start().to_owned()),
+        status: Some(status.to_owned()),
+        priority: Some(priority(&names.join(" ")).to_owned()),
+        assignee: person,
+        project: Some(team.to_owned()),
+        labels: Some(labels(&names)),
+        ..Changes::default()
+    }
+}
+
 fn rows(text: &str, team: &str, who: &People) -> Result<Vec<Changes>, String> {
+    if text.trim_start().starts_with('[') {
+        return github(text, team, who);
+    }
     let rows = parse(text);
     let (head, body) = rows.split_first().ok_or("the file is empty")?;
     if body.len() > MAX_ROWS {
@@ -252,5 +318,20 @@ mod tests {
         assert!(rows("Foo\nbar\n", "ENG", &People(Vec::new())).is_err());
         assert_eq!(status("", true), "done");
         assert_eq!(status("Won't Do", false), "cancelled");
+    }
+
+    #[test]
+    fn github_exports_from_gh_and_the_rest_api_map_to_issues() {
+        let gh = r#"[{"number":4,"title":"Crash","body":"stack","state":"CLOSED","stateReason":"NOT_PLANNED","labels":[{"id":"x","name":"bug"},{"name":"P1"}],"assignees":[{"id":"y","login":"octo","name":"Octo Cat"}],"url":"https://github.com/o/r/issues/4"}]"#;
+        let issues = rows(gh, "ENG", &People(Vec::new())).unwrap();
+        assert_eq!(issues[0].status.as_deref(), Some("cancelled"));
+        assert_eq!(issues[0].priority.as_deref(), Some("urgent"));
+        assert_eq!(issues[0].labels.as_deref(), Some(&["bug".to_owned(), "P1".to_owned()][..]));
+        assert_eq!(issues[0].description.as_deref(), Some("stack\n\nImported from GitHub #4 https://github.com/o/r/issues/4 (assignee there: octo)."));
+        let rest = r#"[{"number":5,"title":"Docs","body":null,"state":"closed","state_reason":"completed","html_url":"u","labels":[]},{"number":6,"title":"PR","state":"open","pull_request":{"url":"p"}}]"#;
+        let issues = rows(rest, "ENG", &People(Vec::new())).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!((issues[0].status.as_deref(), issues[0].description.as_deref()), (Some("done"), Some("Imported from GitHub #5 u.")));
+        assert!(rows("[{}]", "ENG", &People(Vec::new())).is_err());
     }
 }
