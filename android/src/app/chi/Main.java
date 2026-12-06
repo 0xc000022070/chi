@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -26,6 +27,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -44,11 +46,12 @@ public final class Main extends Activity {
     private static final String HOST = Uri.parse(HOME).getHost();
     private static final String[] TABS = {"", "activity", "inbox", "search"};
     private static final String[] NAMES = {"home", "activity", "inbox", "search"};
-    private static final String[] GLYPHS = {"[^]", "[:]", "[@]", "[?]"};
+    private static final int[] ICONS = {R.drawable.tab_home, R.drawable.tab_activity, R.drawable.tab_inbox, R.drawable.tab_search};
     private static final String INSTALLED = "app.chi.INSTALLED";
     private static final List<String> RESERVED = List.of("api", "login", "logout", "orgs", "invite", "sso", "callback");
 
-    private final TextView[][] labels = new TextView[TABS.length][];
+    private final ImageView[] icons = new ImageView[TABS.length];
+    private final TextView[] names = new TextView[TABS.length];
     private WebView web;
     private final OnBackInvokedCallback back = () -> web.goBack();
     private ProgressBar progress;
@@ -248,9 +251,12 @@ public final class Main extends Activity {
     }
 
     private View tab(int index) {
-        TextView glyph = text(GLYPHS[index], 13, Typeface.create(Typeface.MONOSPACE, Typeface.BOLD), R.color.muted);
+        ImageView glyph = new ImageView(this);
+        glyph.setImageResource(ICONS[index]);
+        glyph.setImageTintList(ColorStateList.valueOf(getColor(R.color.muted)));
         TextView name = text(NAMES[index], 12, Typeface.DEFAULT, R.color.muted);
-        labels[index] = new TextView[] {glyph, name};
+        icons[index] = glyph;
+        names[index] = name;
 
         TypedValue ripple = new TypedValue();
         getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
@@ -258,7 +264,7 @@ public final class Main extends Activity {
         LinearLayout tab = new LinearLayout(this);
         tab.setOrientation(LinearLayout.VERTICAL);
         tab.setGravity(Gravity.CENTER);
-        tab.addView(glyph);
+        tab.addView(glyph, new LinearLayout.LayoutParams(dp(24), dp(24)));
         tab.addView(name);
         tab.setContentDescription(NAMES[index]);
         tab.setBackgroundResource(ripple.resourceId);
@@ -281,8 +287,8 @@ public final class Main extends Activity {
         String section = org && path.size() > 1 ? path.get(1) : "";
         for (int i = 0; i < TABS.length; i++) {
             boolean active = TABS[i].equals(section);
-            labels[i][0].setTextColor(getColor(active ? R.color.accent : R.color.muted));
-            labels[i][1].setTextColor(getColor(active ? R.color.ink : R.color.muted));
+            icons[i].setImageTintList(ColorStateList.valueOf(getColor(active ? R.color.accent : R.color.muted)));
+            names[i].setTextColor(getColor(active ? R.color.ink : R.color.muted));
         }
         showBar();
 
