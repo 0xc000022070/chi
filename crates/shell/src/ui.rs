@@ -211,6 +211,7 @@ main:has(.board){max-width:none}
 #drawer .apps a{gap:6px;justify-content:center;font-size:13px;font-weight:500;color:var(--muted)}
 #drawer .apps a:hover{background:var(--line);color:var(--ink)}
 #drawer .apps a:first-child{grid-column:1/-1}
+#drawer a{gap:10px}#drawer a svg,#drawer .head button svg,nav>a svg{flex:none;width:15px;height:15px;color:var(--muted)}nav>a{gap:6px}
 #drawer .apps svg{width:15px;height:15px;color:var(--app)}
 #drawer a[aria-current]{color:var(--ink);font-weight:500}
 #drawer .apps a[aria-current]{background:var(--app);color:#101214}
@@ -416,8 +417,14 @@ pub const APPS: [(&str, &str, &str); 4] = [
 /// The apps a saved focus turns on, in display order. A focus that names none turns on all of them.
 pub fn enabled(saved: &str) -> Vec<&'static str> {
     let ids = || APPS.iter().map(|(id, ..)| *id);
-    let picked: Vec<_> = ids().filter(|id| saved.split(',').any(|name| name == *id)).collect();
-    if picked.is_empty() { ids().collect() } else { picked }
+    let picked: Vec<_> = ids()
+        .filter(|id| saved.split(',').any(|name| name == *id))
+        .collect();
+    if picked.is_empty() {
+        ids().collect()
+    } else {
+        picked
+    }
 }
 
 /// The app a page of an org belongs to. Shared pages belong to none, unless only one app is on.
@@ -434,14 +441,152 @@ pub fn app_of(path: &str, apps: &[&'static str]) -> &'static str {
     }
 }
 
-/// The icon of an app, or the overview grid for any other name.
+const ICONS: &[(&str, &str)] = &[
+    (
+        "tracker",
+        r#"<circle cx="8" cy="8" r="6"/><path d="M5.5 8.2l1.8 1.8 3.4-3.6"/>"#,
+    ),
+    (
+        "errors",
+        r#"<path d="M8 2.2L14.2 13H1.8z"/><path d="M8 6.5v3M8 11.3v.1"/>"#,
+    ),
+    (
+        "cicd",
+        r#"<circle cx="4" cy="3.5" r="1.7"/><circle cx="4" cy="12.5" r="1.7"/><circle cx="12" cy="6" r="1.7"/><path d="M4 5.2v5.6M12 7.7c0 2.6-3 2.3-5.6 3.3"/>"#,
+    ),
+    (
+        "agents",
+        r#"<rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 5V2.5M6 9v.1M10 9v.1"/>"#,
+    ),
+    ("activity", r#"<path d="M1.5 8h3l2-5 3 10 2-5h3"/>"#),
+    (
+        "inbox",
+        r#"<path d="M2 9.5V13h12V9.5L12 3H4zM2 9.5h3.5l1 1.5h3l1-1.5H14"/>"#,
+    ),
+    (
+        "search",
+        r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>"#,
+    ),
+    (
+        "my-issues",
+        r#"<circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.8-2.6 2.7-4 5-4s4.2 1.4 5 4"/>"#,
+    ),
+    (
+        "plans",
+        r#"<path d="M2 4.5c0-.6.4-1 1-1h3l1.5 1.5H13c.6 0 1 .4 1 1V12c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z"/>"#,
+    ),
+    (
+        "initiatives",
+        r#"<path d="M3.5 14V2.5M3.5 3h8.5l-2 3 2 3H3.5"/>"#,
+    ),
+    (
+        "pulse",
+        r#"<path d="M2 12l3.5-4 3 2.5L14 4M10.5 4H14v3.5"/>"#,
+    ),
+    ("insights", r#"<path d="M3 13.5V9M8 13.5V3M13 13.5V6.5"/>"#),
+    (
+        "dashboards",
+        r#"<rect x="2" y="2" width="12" height="12" rx="1.5"/><path d="M2 7h12M7 7v7"/>"#,
+    ),
+    (
+        "customers",
+        r#"<circle cx="6" cy="6" r="2.2"/><path d="M2 13c.5-2 2-3 4-3s3.5 1 4 3M10.5 3.8a2.2 2.2 0 0 1 0 4.4M11.5 10c1.4.3 2.2 1.3 2.5 3"/>"#,
+    ),
+    (
+        "releases",
+        r#"<path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13.5h10"/>"#,
+    ),
+    (
+        "views",
+        r#"<path d="M8 2l6 3-6 3-6-3zM2 8.5l6 3 6-3M2 11.5l6 3 6-3"/>"#,
+    ),
+    (
+        "docs",
+        r#"<path d="M4 1.8h5.5L12.5 5v9.2h-8.5zM9.5 1.8V5h3M6 8.5h4M6 11h4"/>"#,
+    ),
+    (
+        "projects",
+        r#"<rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/><rect x="5.5" y="2" width="5" height="5" rx="1"/>"#,
+    ),
+    (
+        "archive",
+        r#"<rect x="1.8" y="2.5" width="12.4" height="3.5" rx=".8"/><path d="M3 6v7.5h10V6M6.5 9h3"/>"#,
+    ),
+    (
+        "bugs",
+        r#"<circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.1"/>"#,
+    ),
+    (
+        "bugs?status=resolved",
+        r#"<circle cx="8" cy="8" r="6"/><path d="M5.5 8.2l1.8 1.8 3.4-3.6"/>"#,
+    ),
+    (
+        "bugs?status=ignored",
+        r#"<circle cx="8" cy="8" r="6"/><path d="M3.8 3.8l8.4 8.4"/>"#,
+    ),
+    (
+        "bugs/projects",
+        r#"<circle cx="5" cy="11" r="2.8"/><path d="M7 9l6.5-6.5M11 5l2 2"/>"#,
+    ),
+    (
+        "builds",
+        r#"<path d="M2.5 4.5L8 2l5.5 2.5v7L8 14l-5.5-2.5zM2.5 4.5L8 7l5.5-2.5M8 7v7"/>"#,
+    ),
+    ("runs", r#"<path d="M5 3l8 5-8 5z"/>"#),
+    (
+        "devices",
+        r#"<rect x="4.5" y="1.8" width="7" height="12.4" rx="1.5"/><path d="M7.3 11.8h1.4"/>"#,
+    ),
+    (
+        "agents?status=running",
+        r#"<path d="M14 8a6 6 0 1 1-6-6"/>"#,
+    ),
+    (
+        "agents?status=done",
+        r#"<circle cx="8" cy="8" r="6"/><path d="M5.5 8.2l1.8 1.8 3.4-3.6"/>"#,
+    ),
+    (
+        "agents?status=failed",
+        r#"<circle cx="8" cy="8" r="6"/><path d="M6 6l4 4M10 6l-4 4"/>"#,
+    ),
+    (
+        "settings",
+        r#"<path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/>"#,
+    ),
+    (
+        "setup",
+        r#"<path d="M8 13.5S2 10 2 6a3 3 0 0 1 6-1 3 3 0 0 1 6 1c0 4-6 7.5-6 7.5z"/>"#,
+    ),
+    (
+        "customize",
+        r#"<path d="M3 13l6-6M10 2.5l.6 1.9 1.9.6-1.9.6-.6 1.9-.6-1.9-1.9-.6 1.9-.6z"/>"#,
+    ),
+    (
+        "labels",
+        r#"<path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r=".8"/>"#,
+    ),
+    (
+        "templates",
+        r#"<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><path d="M9 11.5h5M11.5 9v5"/>"#,
+    ),
+    (
+        "pin",
+        r#"<path d="M8 2l1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"/>"#,
+    ),
+    (
+        "",
+        r#"<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>"#,
+    ),
+    (
+        ".",
+        r#"<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>"#,
+    ),
+];
+
+/// The icon of an app or drawer link, the overview grid for "" or ".", nothing for an unknown name.
 pub fn app_icon(id: &str) -> Markup {
-    let shape = match id {
-        "tracker" => r#"<circle cx="8" cy="8" r="6"/><path d="M5.5 8.2l1.8 1.8 3.4-3.6"/>"#,
-        "errors" => r#"<path d="M8 2.2L14.2 13H1.8z"/><path d="M8 6.5v3M8 11.3v.1"/>"#,
-        "cicd" => r#"<circle cx="4" cy="3.5" r="1.7"/><circle cx="4" cy="12.5" r="1.7"/><circle cx="12" cy="6" r="1.7"/><path d="M4 5.2v5.6M12 7.7c0 2.6-3 2.3-5.6 3.3"/>"#,
-        "agents" => r#"<rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 5V2.5M6 9v.1M10 9v.1"/>"#,
-        _ => r#"<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>"#,
+    let Some((_, shape)) = ICONS.iter().find(|(name, _)| *name == id) else {
+        return html! {};
     };
     html! {
         svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" { (PreEscaped(shape)) }
@@ -484,10 +629,24 @@ fn sections(app: &str) -> Vec<(&'static str, Links)> {
             ),
         ],
         "errors" => vec![
-            ("", &[("bugs", "Open"), ("bugs?status=resolved", "Resolved"), ("bugs?status=ignored", "Ignored")]),
+            (
+                "",
+                &[
+                    ("bugs", "Open"),
+                    ("bugs?status=resolved", "Resolved"),
+                    ("bugs?status=ignored", "Ignored"),
+                ],
+            ),
             ("Setup", &[("bugs/projects", "Projects and keys")]),
         ],
-        "cicd" => vec![("", &[("builds", "Builds"), ("runs", "Runs"), ("devices", "Devices")])],
+        "cicd" => vec![(
+            "",
+            &[
+                ("builds", "Builds"),
+                ("runs", "Runs"),
+                ("devices", "Devices"),
+            ],
+        )],
         "agents" => vec![(
             "",
             &[
@@ -517,7 +676,7 @@ fn link(ctx: &Ctx, href: &str, name: &str) -> Markup {
         @if href == "setup" && ctx.role < Role::Owner {
             span aria-disabled="true" title="owners only" { (name) " (owners only)" }
         } @else {
-            a href=(href) { (name) @if href == "inbox" { b.count #unread {} } }
+            a href=(href) { (app_icon(href)) (name) @if href == "inbox" { b.count #unread {} } }
         }
     }
 }
@@ -530,7 +689,7 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
         html! {
             button #menu type="button" aria-label="menu" aria-controls="drawer" aria-expanded="false" { i {} i {} i {} }
             b { a href="/" { (ctx.org_name) } }
-            @for (href, name) in tabs(ctx.app) { a href=(href) { (name) } }
+            @for (href, name) in tabs(ctx.app) { a href=(href) { (app_icon(href)) (name) } }
         },
         html! {
             @if let Some((id, name, _)) = APPS.iter().find(|(id, ..)| *id == ctx.app) {
@@ -543,7 +702,7 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
             aside #drawer aria-label="menu" {
                 div.head {
                     a.org href="/" title="switch workspace" { (ctx.org_name) }
-                    button #find type="button" aria-label="search" title="Search (Ctrl K)" { "⌕" }
+                    button #find type="button" aria-label="search" title="Search (Ctrl K)" { (app_icon("search")) }
                     a.compose href="issues/new" aria-label="new issue" title="New issue (c)" { "+" }
                 }
                 @if ctx.apps.len() > 1 {
@@ -562,7 +721,7 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                 }
                 @if !ctx.pins.is_empty() {
                     h3 { "Favorites" }
-                    @for pin in &ctx.pins { a href=(pin.url) { (pin.name) } }
+                    @for pin in &ctx.pins { a href=(pin.url) { (app_icon("pin")) (pin.name) } }
                 }
                 @if ctx.app == "tracker" {
                     h3 { "Your teams" }
