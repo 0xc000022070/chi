@@ -15,7 +15,7 @@ use crate::{
     scim,
     Ctx, Failure, Pending, Role, Shell, client_ip, now, oauth, secret, sha256_hex, sso,
     store::{self, Joined, Joiner, SessionUser},
-    ui::{APPS, REPO_KINDS, app_of, enabled, glyph, hub_page, org_page, repo_glyph},
+    ui::{APPS, REPO_KINDS, app_icon, app_of, enabled, glyph, hub_page, org_page, repo_glyph},
     url_encode,
 };
 
@@ -341,7 +341,8 @@ async fn pin(
         .db
         .call(move |conn| {
             conn.execute(
-                "INSERT INTO pins (org_id, user_id, name, url, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO pins (org_id, user_id, name, url, created_at) SELECT ?1, ?2, ?3, ?4, ?5
+                 WHERE NOT EXISTS (SELECT 1 FROM pins WHERE org_id = ?1 AND user_id = ?2 AND url = ?4)",
                 (org_id, user_id, name, url, now()),
             )
         })
@@ -372,15 +373,23 @@ async fn customize(Extension(ctx): Extension<Ctx>) -> axum::response::Html<Strin
         &ctx,
         "customize",
         html! {
-            h1 { @if ctx.welcome { "What do you come here for?" } @else { "Customize" } }
-            p.dim { "Pick a focus, or choose the apps one by one. This only hides apps from your menu and overview: your role still decides what you can open." }
-            form.stack method="post" action="customize" {
-                p.actions {
-                    button name="focus" value="developer" { "Developer: every app" }
-                    button name="focus" value="pm" { "Product manager: Tracker only" }
+            h1 { @if ctx.welcome { "What do you mostly do here?" } @else { "Customize" } }
+            p.dim.focus { "This picks which apps you see. It hides noise, it does not change what you are allowed to open." }
+            form.focus.welcome[ctx.welcome] method="post" action="customize" {
+                div.choices {
+                    button.choice name="focus" value="developer" {
+                        strong { "Developer" }
+                        span { "All four apps: Tracker, Errors, CI/CD and Agents. You start on the overview." }
+                        span { @for (id, ..) in APPS { span.(id) { (app_icon(id)) } } }
+                    }
+                    button.choice name="focus" value="pm" {
+                        strong { "Product manager" }
+                        span { "Tracker only. Errors, CI/CD and Agents stay hidden until you turn them on." }
+                        span { span.tracker { (app_icon("tracker")) } }
+                    }
                 }
                 @for (id, name, _) in APPS {
-                    label { input type="checkbox" name="app" value=(id) checked[ctx.apps.contains(&id)]; " " (name) }
+                    label.(id) { input type="checkbox" name="app" value=(id) checked[ctx.apps.contains(&id)]; (app_icon(id)) (name) }
                 }
                 button.primary { "Save" }
             }

@@ -93,12 +93,33 @@ details.add[open] summary::before{content:'-'}
 main .chips a{display:flex;align-items:center;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:16px;font:13px/1 mono,ui-monospace,monospace;color:var(--muted);text-decoration:none}
 main .chips a:hover{color:var(--ink);border-color:var(--muted)}
 main .chips a[aria-pressed=true]{color:var(--ink);border-color:var(--accent);background:var(--surface)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:16px}
-main a.tile{display:block;padding:16px;border:1px solid var(--line);border-radius:8px;color:var(--ink);text-decoration:none;transition:background .15s}
-main a.tile:hover{background:var(--surface)}
-.tile b{display:block;font-size:28px;font-weight:600;letter-spacing:-.02em}
-.tile span{font-size:13px;color:var(--muted)}
-.tile.hot b{color:var(--bad)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:16px}
+.tile{padding:14px 16px;border:1px solid var(--line);border-top:3px solid var(--app);border-radius:8px}
+main .tile a{color:var(--ink);text-decoration:none}
+.tile>a{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-weight:600}
+.tile svg,.crumb svg,.focus svg{flex:none;width:16px;height:16px;color:var(--app,var(--muted))}
+.tile div{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tile b{display:block;font-size:24px;line-height:1.2;font-weight:600;letter-spacing:-.02em}
+.tile div a:hover b{text-decoration:underline}
+.tile span{font-size:12px;color:var(--muted)}
+.tile .hot b{color:var(--bad)}
+main:has(.tiles){max-width:none}
+.crumb{display:flex;align-items:center;gap:8px;height:40px;margin:-12px 0 16px;border-bottom:1px solid var(--line);color:var(--muted);white-space:nowrap;overflow:hidden}
+.crumb strong{color:var(--ink);font-weight:600}
+.crumb span{overflow:hidden;text-overflow:ellipsis}
+.crumb span::first-letter{text-transform:uppercase}
+.focus{max-width:640px}
+.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:24px}
+button.choice{display:flex;flex-direction:column;gap:8px;height:auto;padding:20px;text-align:left}
+.choice strong{font-size:16px}
+.choice span{font-size:13px;font-weight:400;color:var(--muted)}
+.choice span:last-child{display:flex;gap:6px}
+.focus label{min-height:48px;margin:0;border-bottom:1px solid var(--line);font-size:inherit;color:var(--ink);cursor:pointer}
+form.focus label input[type=checkbox]{order:1;margin:0 0 0 auto}
+.focus .primary{margin-top:24px}
+body:has(.welcome)>nav,body:has(.welcome) #drawer,body:has(.welcome) #status{display:none}
+body.org:has(.welcome){padding-left:0}
+body.org:has(.welcome) main{max-width:672px;margin:12vh auto 0}
 h2.day{margin:32px 0 0;font-size:13px;font-weight:600;letter-spacing:.06em;color:var(--muted)}
 .pin{margin-bottom:24px}.pin .actions{align-items:center;justify-content:space-between;margin:0}
 button.resolved{color:var(--good);background:var(--good-bg);border-color:var(--good)}
@@ -178,6 +199,7 @@ main:has(.board){max-width:none}
 #palette div{max-height:50vh;overflow-y:auto}
 @media(max-width:600px){.split{grid-template-columns:1fr}nav{flex-wrap:wrap;height:auto;padding:6px 16px;overflow:visible}nav::after{content:'';order:1;flex-basis:100%}nav>a{order:2;padding:0 12px 0 0}nav>a:hover{background:none}dd:last-child{margin-bottom:0}main{padding-top:24px}h1{font-size:24px}form.stack{max-width:none}form.stack button{width:100%}dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:12px}}
 #drawer .head{display:flex;align-items:center;gap:4px;margin-bottom:8px}
+#drawer .head .org::before{content:'';flex:none;width:10px;height:10px;margin-right:8px;border-radius:2px;background:var(--app,var(--ink))}
 #drawer .head .org{flex:1;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #drawer .head button,#drawer .head .compose{flex:0 0 auto;width:32px;height:32px;padding:0;justify-content:center;border:0;border-radius:6px;background:none;color:var(--muted);font-size:18px}
 #drawer .head button:hover,#drawer .head .compose:hover{background:var(--surface);color:var(--ink)}
@@ -185,14 +207,19 @@ main:has(.board){max-width:none}
 #drawer details summary{min-height:32px;padding:0 12px;font-weight:500;color:var(--ink);border-radius:6px}
 #drawer details summary:hover{background:var(--surface)}
 #drawer details a{padding-left:28px}
-#drawer .apps{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:8px}
-#drawer .apps a{gap:6px;justify-content:center;border:1px solid var(--line);font-size:13px}
+#drawer .apps{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin-bottom:10px;padding:4px;border-radius:8px;background:var(--surface)}
+#drawer .apps a{gap:6px;justify-content:center;font-size:13px;font-weight:500;color:var(--muted)}
+#drawer .apps a:hover{background:var(--line);color:var(--ink)}
 #drawer .apps a:first-child{grid-column:1/-1}
-#drawer .apps i{width:8px;height:8px;border-radius:2px;background:var(--app)}
-#drawer a[aria-current]{box-shadow:inset 2px 0 var(--app,var(--accent))}
-#drawer .apps a[aria-current]{box-shadow:none;border-color:var(--app,var(--muted));background:color-mix(in srgb,var(--app,var(--muted)) 18%,transparent)}
+#drawer .apps svg{width:15px;height:15px;color:var(--app)}
+#drawer a[aria-current]{color:var(--ink);font-weight:500}
+#drawer .apps a[aria-current]{background:var(--app);color:#101214}
+#drawer .apps a:first-child[aria-current]{background:var(--ink);color:var(--bg)}
+#drawer .apps a[aria-current] svg{color:inherit}
+#drawer .foot{margin-top:auto;padding-top:16px}
+#drawer .foot form{margin:0}
+#drawer .foot button{padding:0 12px;border:0;font-weight:400;text-align:left;color:var(--muted)}
 .tracker{--app:#5e6ad2}.errors{--app:#ff4a1f}.cicd{--app:#2ec4b6}.agents{--app:#f2b33d}
-#drawer #pin button{height:36px;font-size:14px}
 body.tracker{--accent:#5e6ad2;--link:#9aa2ff}
 body.tracker button.primary{background:#5e6ad2;border-color:#5e6ad2}
 body.tracker button.primary:hover{background:#4f5ac0;border-color:#4f5ac0}
@@ -242,15 +269,17 @@ form.plan input.big{width:100%;padding:4px 0;border:0;background:none;font-size:
 @media(min-width:900px){
 body.org{padding-left:244px}
 body.org>nav{display:none}
-#drawer{width:244px;transform:none;visibility:visible;padding:10px 8px 24px;background:var(--bg)}
+#drawer{display:flex;flex-direction:column;width:244px;transform:none;visibility:visible;padding:10px 8px 12px;background:var(--bg)}
+#drawer>*{flex:none}
+#drawer .foot button{height:30px;padding:0 10px;font-size:14px}
 #scrim{display:none}
 #drawer a,#drawer [aria-disabled]{height:30px;font-size:14px;padding:0 10px}
 #drawer h3{margin:16px 10px 2px;font-size:12px;text-transform:none;letter-spacing:0}
-#drawer form{margin:12px 10px 0}
 #status{left:244px}
-body.tracker main{max-width:none;padding:20px 28px 64px}
-body.tracker{font-size:14px}
-body.tracker h1{font-size:22px}
+body.org main{padding:20px 28px 64px}
+body.tracker main,body.errors main,body.cicd main,body.agents main{max-width:none}
+body.org{font-size:14px}
+body.org h1{font-size:22px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}.run .track{animation:none}.lane{overflow-x:auto}}
 ";
@@ -275,7 +304,7 @@ addEventListener('touchend',e=>{if(sx==null)return;const t=e.changedTouches[0],d
 addEventListener('resize',fit);tick();setInterval(tick,30000);document.addEventListener('visibilitychange',tick);
 let due=false;const busy=()=>document.activeElement?.matches('input,textarea,select')||document.querySelector('dialog[open],details.row[open]');
 function settle(){if(due&&!busy())location.reload()}addEventListener('focusout',()=>setTimeout(settle,300));
-if(window.EventSource){const es=new EventSource('events');es.onmessage=e=>{tick();if(document.querySelector('[data-live~="'+e.data+'"]')){due=true;settle()}}}
+if(window.EventSource){let es;const live=()=>{es=new EventSource('events');es.onmessage=e=>{tick();if(document.querySelector('[data-live~="'+e.data+'"]')){due=true;settle()}}};live();addEventListener('pagehide',()=>es.close());addEventListener('pageshow',e=>{if(e.persisted)live()})}
 const pal=document.getElementById('palette'),pin=pal.querySelector('input'),plist=pal.querySelector('div');let pseq=0;
 function pick(d){const a=[...plist.children],i=a.findIndex(x=>x.hasAttribute('aria-selected'));a[i]?.removeAttribute('aria-selected');const n=a[(i+d+a.length)%a.length];if(n){n.setAttribute('aria-selected','');n.scrollIntoView({block:'nearest'})}}
 async function find(){const q=pin.value.trim(),n=++pseq;const r=await fetch('search.json?q='+encodeURIComponent(q)).then(r=>r.ok?r.json():[]).catch(()=>[]);if(n!==pseq)return;plist.replaceChildren(...r.map(x=>{const a=document.createElement('a');a.href=x.url;a.textContent=x.title;if(x.hint){const s=document.createElement('span');s.className='dim';s.textContent=' '+x.hint;a.append(s)}return a}));if(q){const a=document.createElement('a');a.href='search?q='+encodeURIComponent(q);a.textContent='search everywhere for “'+q+'”';plist.append(a)}pick(1)}
@@ -405,6 +434,20 @@ pub fn app_of(path: &str, apps: &[&'static str]) -> &'static str {
     }
 }
 
+/// The icon of an app, or the overview grid for any other name.
+pub fn app_icon(id: &str) -> Markup {
+    let shape = match id {
+        "tracker" => r#"<circle cx="8" cy="8" r="6"/><path d="M5.5 8.2l1.8 1.8 3.4-3.6"/>"#,
+        "errors" => r#"<path d="M8 2.2L14.2 13H1.8z"/><path d="M8 6.5v3M8 11.3v.1"/>"#,
+        "cicd" => r#"<circle cx="4" cy="3.5" r="1.7"/><circle cx="4" cy="12.5" r="1.7"/><circle cx="12" cy="6" r="1.7"/><path d="M4 5.2v5.6M12 7.7c0 2.6-3 2.3-5.6 3.3"/>"#,
+        "agents" => r#"<rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 5V2.5M6 9v.1M10 9v.1"/>"#,
+        _ => r#"<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>"#,
+    };
+    html! {
+        svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" { (PreEscaped(shape)) }
+    }
+}
+
 type Links = &'static [(&'static str, &'static str)];
 
 const YOU: Links = &[
@@ -414,8 +457,6 @@ const YOU: Links = &[
     ("search", "Search"),
 ];
 const ORG: Links = &[
-    ("labels", "Labels"),
-    ("templates", "Templates"),
     ("settings", "Settings"),
     ("setup", "Setup"),
     ("customize", "Customize"),
@@ -447,8 +488,16 @@ fn sections(app: &str) -> Vec<(&'static str, Links)> {
             ("Setup", &[("bugs/projects", "Projects and keys")]),
         ],
         "cicd" => vec![("", &[("builds", "Builds"), ("runs", "Runs"), ("devices", "Devices")])],
-        "agents" => vec![("", &[("agents", "Jobs")])],
-        _ => vec![("", YOU)],
+        "agents" => vec![(
+            "",
+            &[
+                ("agents", "All jobs"),
+                ("agents?status=running", "Running"),
+                ("agents?status=done", "Finished"),
+                ("agents?status=failed", "Failed"),
+            ],
+        )],
+        _ => vec![("", &YOU[1..])],
     }
 }
 
@@ -483,7 +532,12 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
             b { a href="/" { (ctx.org_name) } }
             @for (href, name) in tabs(ctx.app) { a href=(href) { (name) } }
         },
-        body,
+        html! {
+            @if let Some((id, name, _)) = APPS.iter().find(|(id, ..)| *id == ctx.app) {
+                div.crumb { (app_icon(id)) strong { (name) } "/" span { (title) } }
+            }
+            (body)
+        },
         html! {
             div #scrim {}
             aside #drawer aria-label="menu" {
@@ -494,10 +548,10 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                 }
                 @if ctx.apps.len() > 1 {
                     div.apps {
-                        a href="." { "Overview" }
+                        a href="." { (app_icon("")) "Overview" }
                         @for (id, name, href) in APPS {
                             @if ctx.apps.contains(&id) {
-                                a.(id) href=(href) aria-current=[(ctx.app == id).then_some("page")] { i {} (name) }
+                                a.(id) href=(href) aria-current=[(ctx.app == id).then_some("page")] { (app_icon(id)) (name) }
                             }
                         }
                     }
@@ -513,11 +567,14 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                 @if ctx.app == "tracker" {
                     h3 { "Your teams" }
                     div #teams {}
+                    h3 { "Org" }
+                    @for (href, name) in [("labels", "Labels"), ("templates", "Templates")] { (link(ctx, href, name)) }
                 }
-                h3 { "Org" }
-                @for (href, name) in ORG { (link(ctx, href, name)) }
-                form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button { "Add page to favorites" } }
-                (logout())
+                div.foot {
+                    @for (href, name) in ORG { (link(ctx, href, name)) }
+                    form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button { "Add page to favorites" } }
+                    (logout())
+                }
             }
             div #tip hidden {}
             footer #status aria-live="polite" {}

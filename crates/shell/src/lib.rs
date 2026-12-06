@@ -29,7 +29,7 @@ pub use find::Item;
 pub use markdown::{autolink, identifiers, markdown};
 pub use oauth::bearer;
 pub use store::{Person, Repo, SessionUser};
-pub use ui::{APPS, glyph, hub_page, org_page, repo_glyph};
+pub use ui::{APPS, app_icon, glyph, hub_page, org_page, repo_glyph};
 pub use web::{Visit, session_hash, visit};
 
 #[derive(Debug)]

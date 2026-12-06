@@ -14,12 +14,15 @@ use shell::{Ctx, Failure, Item, ago, find, org_page, url_encode, utc};
 use crate::Apps;
 
 const LIMIT: i64 = 50;
-const TILES: [(&str, &str, bool, &str); 5] = [
+const TILES: [(&str, &str, bool, &str); 8] = [
     ("my open issues", "in:issues assignee:me is:open", false, "tracker"),
     ("unread", "in:inbox is:unread", false, "tracker"),
-    ("open errors", "in:errors is:open -is:dev", true, "errors"),
-    ("failed builds this week", "in:builds is:failed since:7d", true, "cicd"),
-    ("running agents", "in:agents is:running", false, "agents"),
+    ("open", "in:errors is:open -is:dev", true, "errors"),
+    ("seen today", "in:errors is:open -is:dev since:24h", false, "errors"),
+    ("failed this week", "in:builds is:failed since:7d", true, "cicd"),
+    ("running", "in:builds is:running", false, "cicd"),
+    ("running", "in:agents is:running", false, "agents"),
+    ("failed this week", "in:agents is:failed since:7d", true, "agents"),
 ];
 const CHIPS: [&str; 10] = [
     "is:open",
@@ -307,9 +310,9 @@ async fn home(
         return Ok(Redirect::to(&ctx.href(&format!("/{landing}"))).into_response());
     }
     let mut tiles = Vec::new();
-    for (name, q, alarming, _) in TILES.into_iter().filter(|(.., app)| ctx.apps.contains(app)) {
+    for (name, q, alarming, app) in TILES.into_iter().filter(|(.., app)| ctx.apps.contains(app)) {
         let n = apps.search(&ctx, q, 100).await?.total();
-        tiles.push((name, q, alarming && n > 0, n));
+        tiles.push((name, q, alarming && n > 0, n, app));
     }
     let mut pins = Vec::new();
     for pin in apps.shell.pins(&ctx).await? {
@@ -342,9 +345,14 @@ async fn home(
         html! {
             h1 data-live="issues inbox builds agents" { "overview" }
             div.tiles {
-                @for (name, q, hot, n) in &tiles {
-                    a.tile.hot[*hot] href=(search_href(q, "")) {
-                        b { (count(*n, 100)) } span { (name) }
+                @for (id, app, landing) in shell::APPS.into_iter().filter(|(id, ..)| ctx.apps.contains(id)) {
+                    div.tile.(id) {
+                        a href=(landing) { (shell::app_icon(id)) (app) }
+                        div {
+                            @for (name, q, hot, n, _) in tiles.iter().filter(|(.., app)| *app == id) {
+                                a.hot[*hot] href=(search_href(q, "")) { b { (count(*n, 100)) } span { (name) } }
+                            }
+                        }
                     }
                 }
             }
