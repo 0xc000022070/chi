@@ -12,8 +12,7 @@ use serde::Deserialize;
 use tower::Layer;
 
 use crate::{
-    scim,
-    Ctx, Failure, Pending, Role, Shell, client_ip, now, oauth, secret, sha256_hex, sso,
+    Ctx, Failure, Pending, Role, Shell, client_ip, now, oauth, scim, secret, sha256_hex, sso,
     store::{self, Joined, Joiner, SessionUser},
     ui::{APPS, REPO_KINDS, app_icon, app_of, enabled, glyph, hub_page, org_page, repo_glyph},
     url_encode,
@@ -94,9 +93,18 @@ pub(crate) fn password_matches(password: &str, hash: &str) -> bool {
 }
 
 impl Shell {
-    pub async fn audit(&self, org_id: Option<i64>, user_id: Option<i64>, action: &'static str, detail: String, headers: &HeaderMap) -> Result<(), Failure> {
+    pub async fn audit(
+        &self,
+        org_id: Option<i64>,
+        user_id: Option<i64>,
+        action: &'static str,
+        detail: String,
+        headers: &HeaderMap,
+    ) -> Result<(), Failure> {
         let ip = client_ip(headers);
-        self.db.call(move |conn| store::audit(conn, org_id, user_id, action, &detail, &ip)).await?;
+        self.db
+            .call(move |conn| store::audit(conn, org_id, user_id, action, &detail, &ip))
+            .await?;
         Ok(())
     }
 
@@ -322,8 +330,12 @@ struct PinForm {
 fn pin_target(url: &str) -> Option<&str> {
     let url = url.trim();
     let head = url.split(['/', '?', '#']).next().unwrap_or("");
-    (!url.is_empty() && url.len() <= 500 && !url.starts_with('/') && !url.contains('\\') && !head.contains(':'))
-        .then_some(url)
+    (!url.is_empty()
+        && url.len() <= 500
+        && !url.starts_with('/')
+        && !url.contains('\\')
+        && !head.contains(':'))
+    .then_some(url)
 }
 
 async fn pin(
@@ -481,7 +493,11 @@ async fn create_org(
     Extension(visit): Extension<Visit>,
     Form(form): Form<NewOrg>,
 ) -> Result<Response, Failure> {
-    let Some(owner) = visit.native().filter(|user| user.admin).map(|user| user.user_id) else {
+    let Some(owner) = visit
+        .native()
+        .filter(|user| user.admin)
+        .map(|user| user.user_id)
+    else {
         return Err(Failure::forbidden());
     };
     let (name, slug) = (form.name.trim().to_owned(), form.slug.trim().to_owned());
@@ -591,11 +607,27 @@ async fn login(
     .await?;
     let Some(user_id) = user_id else {
         if known_id.is_some() {
-            shell.audit(None, known_id, "sign-in failed", "password".to_owned(), &headers).await?;
+            shell
+                .audit(
+                    None,
+                    known_id,
+                    "sign-in failed",
+                    "password".to_owned(),
+                    &headers,
+                )
+                .await?;
         }
         return login_form(&shell, &form.target, false, "Wrong email or password.").await;
     };
-    shell.audit(None, Some(user_id), "signed in", "password".to_owned(), &headers).await?;
+    shell
+        .audit(
+            None,
+            Some(user_id),
+            "signed in",
+            "password".to_owned(),
+            &headers,
+        )
+        .await?;
     shell
         .start_session(user_id, None, local_path(&form.target.next))
         .await
@@ -608,7 +640,15 @@ async fn logout(
     Query(target): Query<Target>,
 ) -> Result<Response, Failure> {
     if let Some(user) = &visit.user {
-        shell.audit(None, Some(user.user_id), "signed out", String::new(), &headers).await?;
+        shell
+            .audit(
+                None,
+                Some(user.user_id),
+                "signed out",
+                String::new(),
+                &headers,
+            )
+            .await?;
     }
     if let Some(hash) = visit.token_hash {
         shell
@@ -699,7 +739,15 @@ async fn accept_invite(
         .await?
     {
         Joined::User(user_id) => {
-            shell.audit(None, Some(user_id), "invite accepted", String::new(), &headers).await?;
+            shell
+                .audit(
+                    None,
+                    Some(user_id),
+                    "invite accepted",
+                    String::new(),
+                    &headers,
+                )
+                .await?;
             shell.start_session(user_id, None, "/").await
         }
         Joined::BadInvite => Err(Failure::new(
@@ -819,7 +867,9 @@ async fn sso_callback(
     } else {
         local_path(&next).to_owned()
     };
-    shell.audit(None, Some(user_id), "signed in", via, &headers).await?;
+    shell
+        .audit(None, Some(user_id), "signed in", via, &headers)
+        .await?;
     shell.start_session(user_id, Some(provider_id), &to).await
 }
 
@@ -952,9 +1002,22 @@ struct AuditFilter {
 }
 
 const AUDIT_ACTIONS: [&str; 16] = [
-    "signed in", "sign-in failed", "signed out", "invite created", "invite accepted", "member role changed",
-    "member removed", "repo created", "repo updated", "repo token rotated", "sso provider added", "sso provider removed",
-    "scim provisioned", "scim deprovisioned", "scim token rotated", "scim disabled",
+    "signed in",
+    "sign-in failed",
+    "signed out",
+    "invite created",
+    "invite accepted",
+    "member role changed",
+    "member removed",
+    "repo created",
+    "repo updated",
+    "repo token rotated",
+    "sso provider added",
+    "sso provider removed",
+    "scim provisioned",
+    "scim deprovisioned",
+    "scim token rotated",
+    "scim disabled",
 ];
 
 async fn audit_log(
@@ -964,7 +1027,10 @@ async fn audit_log(
 ) -> Result<Response, Failure> {
     ctx.require(Role::Owner)?;
     let (org_id, action) = (ctx.org_id, filter.action.clone());
-    let entries = shell.db.call(move |conn| store::audit_log(conn, org_id, &action, 500)).await?;
+    let entries = shell
+        .db
+        .call(move |conn| store::audit_log(conn, org_id, &action, 500))
+        .await?;
     Ok(org_page(
         &ctx,
         "settings",
@@ -1062,7 +1128,9 @@ async fn save_member(
         Some(role) => ("member role changed", format!("{email}: {}", role.as_str())),
         None => ("member removed", email),
     };
-    shell.audit(Some(org_id), Some(ctx.user_id), action, detail, &headers).await?;
+    shell
+        .audit(Some(org_id), Some(ctx.user_id), action, detail, &headers)
+        .await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
@@ -1100,7 +1168,15 @@ async fn create_invite(
         .db
         .call(move |conn| store::create_invite(conn, &hash, Some(org_id), role, now() + INVITE_TTL))
         .await?;
-    shell.audit(Some(org_id), Some(ctx.user_id), "invite created", role.as_str().to_owned(), &headers).await?;
+    shell
+        .audit(
+            Some(org_id),
+            Some(ctx.user_id),
+            "invite created",
+            role.as_str().to_owned(),
+            &headers,
+        )
+        .await?;
     let link = shell.url(&format!("/invite/{token}"));
     Ok(once(
         &ctx,
@@ -1167,7 +1243,15 @@ async fn create_repo(
     {
         return Err(Failure::bad_request("a repo with that name already exists"));
     }
-    shell.audit(Some(org_id), Some(ctx.user_id), "repo created", detail, &headers).await?;
+    shell
+        .audit(
+            Some(org_id),
+            Some(ctx.user_id),
+            "repo created",
+            detail,
+            &headers,
+        )
+        .await?;
     Ok(once(&ctx, "Upload token", &label, &token))
 }
 
@@ -1185,7 +1269,15 @@ async fn update_repo(
         .db
         .call(move |conn| store::update_repo(conn, org_id, id, &url, &kind, &pipeline))
         .await?;
-    shell.audit(Some(org_id), Some(ctx.user_id), "repo updated", detail, &headers).await?;
+    shell
+        .audit(
+            Some(org_id),
+            Some(ctx.user_id),
+            "repo updated",
+            detail,
+            &headers,
+        )
+        .await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
@@ -1203,7 +1295,15 @@ async fn rotate_repo_token(
         .call(move |conn| store::rotate_repo_token(conn, org_id, id, &hash))
         .await?
         .ok_or_else(Failure::not_found)?;
-    shell.audit(Some(org_id), Some(ctx.user_id), "repo token rotated", name.clone(), &headers).await?;
+    shell
+        .audit(
+            Some(org_id),
+            Some(ctx.user_id),
+            "repo token rotated",
+            name.clone(),
+            &headers,
+        )
+        .await?;
     Ok(once(
         &ctx,
         "Upload token",
@@ -1242,12 +1342,24 @@ async fn create_provider(
         tokio::task::spawn_blocking(move || sso::register(&sso::discover(&probe)?, &redirect_uri))
             .await?
             .map_err(|e| Failure(StatusCode::BAD_GATEWAY, e))?;
-    let (org_id, trusted, detail) = (ctx.org_id, form.trusted == "1", format!("{name} ({issuer})"));
+    let (org_id, trusted, detail) = (
+        ctx.org_id,
+        form.trusted == "1",
+        format!("{name} ({issuer})"),
+    );
     shell
         .db
         .call(move |conn| store::create_provider(conn, org_id, &name, &issuer, &client_id, trusted))
         .await?;
-    shell.audit(Some(org_id), Some(ctx.user_id), "sso provider added", detail, &headers).await?;
+    shell
+        .audit(
+            Some(org_id),
+            Some(ctx.user_id),
+            "sso provider added",
+            detail,
+            &headers,
+        )
+        .await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
@@ -1263,7 +1375,15 @@ async fn delete_provider(
         .db
         .call(move |conn| store::delete_provider(conn, org_id, id))
         .await?;
-    shell.audit(Some(org_id), Some(ctx.user_id), "sso provider removed", format!("provider {id}"), &headers).await?;
+    shell
+        .audit(
+            Some(org_id),
+            Some(ctx.user_id),
+            "sso provider removed",
+            format!("provider {id}"),
+            &headers,
+        )
+        .await?;
     Ok(Redirect::to(&ctx.href("/settings")).into_response())
 }
 
@@ -1275,7 +1395,14 @@ mod tests {
     fn pins_stay_inside_the_org() {
         assert_eq!(pin_target(" search?q=in:bugs "), Some("search?q=in:bugs"));
         assert_eq!(pin_target("issues/CHI-1"), Some("issues/CHI-1"));
-        for bad in ["", "/x", "//evil.com", "javascript:alert(1)", "https://x.y", "a\\b"] {
+        for bad in [
+            "",
+            "/x",
+            "//evil.com",
+            "javascript:alert(1)",
+            "https://x.y",
+            "a\\b",
+        ] {
             assert_eq!(pin_target(bad), None, "{bad}");
         }
     }

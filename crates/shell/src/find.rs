@@ -11,7 +11,8 @@ pub struct Item {
     pub detail: String,
 }
 
-pub const TIME_HELP: &str = "since: and before: take 12h, 7d, 2w, today, yesterday or a date like 2026-11-01";
+pub const TIME_HELP: &str =
+    "since: and before: take 12h, 7d, 2w, today, yesterday or a date like 2026-11-01";
 
 pub fn tokens(query: &str) -> Vec<String> {
     let (mut out, mut word, mut quoted) = (Vec::new(), String::new(), false);
@@ -115,7 +116,8 @@ pub fn when(value: &str) -> Option<i64> {
         return Some(now - count.checked_mul(size)?);
     }
     let mut parts = value.splitn(3, '-').map(str::parse::<i64>);
-    let (Some(Ok(year)), Some(Ok(month)), Some(Ok(date))) = (parts.next(), parts.next(), parts.next())
+    let (Some(Ok(year)), Some(Ok(month)), Some(Ok(date))) =
+        (parts.next(), parts.next(), parts.next())
     else {
         return None;
     };
@@ -166,7 +168,11 @@ pub fn compile(
                 .iter()
                 .map(|column| format!("instr(lower({column}), ?) > 0"))
                 .collect();
-            filter.add(false, &sql.join(" OR "), vec![Value::from(word); text.len()]);
+            filter.add(
+                false,
+                &sql.join(" OR "),
+                vec![Value::from(word); text.len()],
+            );
             continue;
         };
         if term.values.is_empty() {
@@ -177,7 +183,11 @@ pub fn compile(
             "since" | "before" => {
                 let at = when(&term.values[0]).ok_or(TIME_HELP)?;
                 let op = if term.key == "since" { ">=" } else { "<" };
-                filter.add(term.negated, &format!("{time} {op} ?"), vec![Value::from(at)]);
+                filter.add(
+                    term.negated,
+                    &format!("{time} {op} ?"),
+                    vec![Value::from(at)],
+                );
             }
             _ => {
                 if !key(&term, &mut filter)? {
@@ -207,12 +217,17 @@ mod tests {
 
     #[test]
     fn queries_compile_to_conditions() {
-        let compiled = compile("crash in:bugs -level:fatal,error since:2d", "t", &["a", "b"], |term, filter| {
-            Ok(term.key == "level" && {
-                filter.add(term.negated, "level IN ({})", term.params());
-                true
-            })
-        })
+        let compiled = compile(
+            "crash in:bugs -level:fatal,error since:2d",
+            "t",
+            &["a", "b"],
+            |term, filter| {
+                Ok(term.key == "level" && {
+                    filter.add(term.negated, "level IN ({})", term.params());
+                    true
+                })
+            },
+        )
         .unwrap();
         assert_eq!(
             compiled.condition(),
@@ -221,6 +236,9 @@ mod tests {
         assert_eq!(compiled.params.len(), 5);
         assert!(compile("color:red", "t", &["a"], |_, _| Ok(false)).is_err());
         assert!(compile("since:soon", "t", &["a"], |_, _| Ok(false)).is_err());
-        assert_eq!(join(&tokens(r#"label:"needs review" x"#)), r#""label:needs review" x"#);
+        assert_eq!(
+            join(&tokens(r#"label:"needs review" x"#)),
+            r#""label:needs review" x"#
+        );
     }
 }

@@ -509,7 +509,14 @@ pub struct Audit {
     pub ip: String,
 }
 
-pub fn audit(conn: &Connection, org_id: Option<i64>, user_id: Option<i64>, action: &str, detail: &str, ip: &str) -> Result<()> {
+pub fn audit(
+    conn: &Connection,
+    org_id: Option<i64>,
+    user_id: Option<i64>,
+    action: &str,
+    detail: &str,
+    ip: &str,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO audit (org_id, user_id, action, detail, ip, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![org_id, user_id, action, detail, ip, crate::now()],
@@ -532,7 +539,12 @@ pub fn audit_log(conn: &Connection, org_id: i64, action: &str, limit: i64) -> Re
 }
 
 pub fn email_of(conn: &Connection, user_id: i64) -> Result<String> {
-    Ok(conn.query_row("SELECT email FROM users WHERE id = ?1", [user_id], |row| row.get(0)).optional()?.unwrap_or_default())
+    Ok(conn
+        .query_row("SELECT email FROM users WHERE id = ?1", [user_id], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .unwrap_or_default())
 }
 
 pub fn set_role(conn: &Connection, org_id: i64, user_id: i64, role: Option<Role>) -> Result<()> {
@@ -658,7 +670,10 @@ mod tests {
         audit(&conn, Some(2), Some(2), "invite created", "viewer", "").unwrap();
         audit(&conn, None, Some(1), "signed in", "password", "").unwrap();
         let log = audit_log(&conn, 1, "", 10).unwrap();
-        assert_eq!(log.iter().map(|a| a.action.as_str()).collect::<Vec<_>>(), ["signed in", "repo created"]);
+        assert_eq!(
+            log.iter().map(|a| a.action.as_str()).collect::<Vec<_>>(),
+            ["signed in", "repo created"]
+        );
         assert_eq!(log[1].email, "dev@x");
         assert_eq!(audit_log(&conn, 1, "signed in", 10).unwrap().len(), 1);
     }
@@ -667,7 +682,9 @@ mod tests {
     fn admins_own_orgs_left_without_an_owner() {
         let conn = seeded();
         conn.execute_batch(include_str!("schema.sql")).unwrap();
-        let owners = |org| conn.query_row("SELECT group_concat(user_id) FROM memberships WHERE org_id = ?1 AND role = 'owner'", [org], |row| row.get::<_, String>(0)).unwrap();
+        let owners = |org| {
+            conn.query_row("SELECT group_concat(user_id) FROM memberships WHERE org_id = ?1 AND role = 'owner'", [org], |row| row.get::<_, String>(0)).unwrap()
+        };
         assert_eq!(owners(1), "2");
         assert_eq!(owners(2), "1");
     }
@@ -677,7 +694,11 @@ mod tests {
         let conn = seeded();
         assert!(create_org(&conn, "c", "C", 1).unwrap());
         assert!(!create_org(&conn, "c", "C", 1).unwrap());
-        let emails: Vec<_> = people(&conn, 3).unwrap().into_iter().map(|p| p.email).collect();
+        let emails: Vec<_> = people(&conn, 3)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.email)
+            .collect();
         assert_eq!(emails, ["root@x"]);
     }
 

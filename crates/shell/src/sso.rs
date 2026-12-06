@@ -13,13 +13,21 @@ pub struct Endpoints {
 }
 
 fn text(doc: &Value, key: &str) -> Result<String, String> {
-    doc[key].as_str().map(str::to_owned).ok_or_else(|| format!("provider response lacks {key}"))
+    doc[key]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("provider response lacks {key}"))
 }
 
 fn fail(error: ureq::Error) -> String {
     match error {
         ureq::Error::Status(code, response) => {
-            let body: String = response.into_string().unwrap_or_default().chars().take(300).collect();
+            let body: String = response
+                .into_string()
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
             format!("provider answered {code}: {body}")
         }
         other => format!("provider unreachable: {other}"),
@@ -27,7 +35,9 @@ fn fail(error: ureq::Error) -> String {
 }
 
 fn read(response: ureq::Response) -> Result<Value, String> {
-    response.into_json().map_err(|e| format!("provider sent invalid json: {e}"))
+    response
+        .into_json()
+        .map_err(|e| format!("provider sent invalid json: {e}"))
 }
 
 pub fn discover(issuer: &str) -> Result<Endpoints, String> {
@@ -44,7 +54,11 @@ pub fn discover(issuer: &str) -> Result<Endpoints, String> {
         userinfo: text(&doc, "userinfo_endpoint")?,
         registration: text(&doc, "registration_endpoint")?,
     };
-    for url in [&endpoints.token, &endpoints.userinfo, &endpoints.registration] {
+    for url in [
+        &endpoints.token,
+        &endpoints.userinfo,
+        &endpoints.registration,
+    ] {
         if !url.starts_with(issuer) {
             return Err(format!("provider endpoint {url} is outside its issuer"));
         }
@@ -95,7 +109,10 @@ pub fn identify(
             .call()
             .map_err(fail)?,
     )?;
-    Ok((text(&info, "sub")?, text(&info, "email")?.trim().to_lowercase()))
+    Ok((
+        text(&info, "sub")?,
+        text(&info, "email")?.trim().to_lowercase(),
+    ))
 }
 
 pub fn challenge(verifier: &str) -> String {
