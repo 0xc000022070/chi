@@ -1,4 +1,5 @@
 mod envelope;
+mod symbols;
 mod ui;
 
 pub use ui::SEARCH_HELP;
@@ -7,7 +8,7 @@ mod writer;
 use std::{
     collections::HashMap,
     io::Read,
-    path::Path as FsPath,
+    path::{Path as FsPath, PathBuf},
     sync::{Arc, RwLock},
 };
 
@@ -41,6 +42,7 @@ struct Incoming {
 pub struct Bugs {
     db: Db,
     shell: Shell,
+    data: PathBuf,
     keys: Arc<RwLock<HashMap<String, i64>>>,
     queue: mpsc::Sender<Incoming>,
     per_ip: Arc<Limiter>,
@@ -57,6 +59,8 @@ impl Bugs {
         writer.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         writer::add_issue_environment(&writer).map_err(|e| e.to_string())?;
         let keys = writer::keys(&writer).map_err(|e| e.to_string())?;
+        let mut symbolicator = symbols::Symbolicator::new(data);
+        let symbols_root = data.to_owned();
 
         let (queue, mut incoming) = mpsc::channel::<Incoming>(QUEUE);
         let (alerts, mut pending_alerts) = mpsc::channel::<writer::Alert>(64);
@@ -65,6 +69,9 @@ impl Bugs {
             let mut batch = Vec::new();
             while incoming.blocking_recv_many(&mut batch, 64) > 0 {
                 let now = shell::now();
+                for incoming in &mut batch {
+                    symbolicator.apply(incoming.project_id, &mut incoming.event);
+                }
                 match writer::write(&mut writer, &batch, now) {
                     Ok(found) => found.into_iter().for_each(|alert| drop(alerts.try_send(alert))),
                     Err(error) => eprintln!("bugs: write failed: {error}"),
@@ -72,9 +79,7 @@ impl Bugs {
                 batch.clear();
                 if now - pruned_at > 3600 {
                     pruned_at = now;
-                    if let Err(error) = writer::prune(&writer, now) {
-                        eprintln!("bugs: prune failed: {error}");
-                    }
+                    prune(&writer, &symbols_root, now);
                 }
             }
         });
@@ -104,6 +109,7 @@ impl Bugs {
         Ok(Self {
             db,
             shell,
+            data: data.to_owned(),
             keys: Arc::new(RwLock::new(keys)),
             queue,
             per_ip: Arc::new(Limiter::new(5.0, 100.0)),
@@ -116,12 +122,20 @@ impl Bugs {
             .route("/api/{project_id}/envelope/", post(ingest))
             .route("/api/{project_id}/envelope", post(ingest))
             .route("/api/{project_id}/store/", post(ingest))
+            .merge(symbols::routes())
             .with_state(self.clone())
     }
 
     pub fn ui(&self) -> Router {
         shell::mount("/bugs", ui::routes(), self.clone())
     }
+}
+
+fn prune(writer: &Connection, data: &FsPath, now: i64) {
+    if let Err(error) = writer::prune(writer, now) {
+        eprintln!("bugs: prune failed: {error}");
+    }
+    symbols::prune(data, std::time::Duration::from_secs(writer::RETENTION as u64));
 }
 
 fn backoff() -> Response {

@@ -11,7 +11,7 @@ const MAX_STORED_PER_ISSUE_PER_HOUR: i64 = 20;
 const MAX_STORED_PER_ISSUE: i64 = 100;
 const MAX_STORED_PER_PROJECT: i64 = 50_000;
 const MAX_STORED_PAYLOAD: usize = 256 * 1024;
-const RETENTION: i64 = 90 * DAY;
+pub(crate) const RETENTION: i64 = 90 * DAY;
 const OVERFLOW: &str = "overflow";
 
 pub struct Alert {
