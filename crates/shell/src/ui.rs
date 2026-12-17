@@ -110,16 +110,7 @@ details.add>form>:last-child{margin-bottom:0}
 main .chips a{display:flex;align-items:center;height:28px;padding:0 10px;border:1px solid var(--line);border-radius:14px;font-size:12px;color:var(--muted)}
 main .chips a:hover{color:var(--ink);border-color:var(--edge)}
 main .chips a[aria-pressed=true]{color:var(--ink);border-color:var(--edge);background:var(--raise)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:24px}
-.tile{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
-.tile>a{display:flex;align-items:center;gap:8px;margin-bottom:14px;font-size:13px;font-weight:500}
-.tile>a:hover{color:var(--app)}
-.tile svg,.focus svg{width:16px;height:16px;color:var(--app,var(--muted))}
-.tile div{display:grid;gap:8px}
-.tile b{display:block;font-size:26px;line-height:1.2;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.tile div a:hover b{color:var(--link)}
-.tile span{font-size:12px;color:var(--muted)}
-.tile .hot b{color:var(--bad)}
+.focus svg{width:16px;height:16px;color:var(--app,var(--muted))}
 .focus{max-width:640px;margin-inline:auto}.org p.focus{margin-top:28px}a[href='.']{--app:var(--muted)}.gate p::first-letter,.panels h2::first-letter{text-transform:uppercase}body:not(.org) nav button{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:none;font-size:13px}
 .choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:24px}
 button.choice{flex-direction:column;align-items:flex-start;gap:8px;height:auto;padding:20px;text-align:left;white-space:normal;border-radius:12px}
@@ -131,7 +122,7 @@ form.focus label input[type=checkbox]{order:1;margin:0 0 0 auto}
 .focus .primary{margin-top:24px}
 body:has(.welcome)>nav,body:has(.welcome) #drawer,body:has(.welcome) #status,body:has(.welcome) .crumb{display:none}
 h2.day{margin:24px 0 4px;font-size:12px;font-weight:500;color:var(--muted)}
-.pin{margin-bottom:24px}.pin .head{margin:0 0 4px}.pin h2 a:hover{color:var(--link)}.pin .head form{margin:0}
+.pin{margin-bottom:24px}.pin .head{margin:0 0 4px}.pin h2 a:hover{color:var(--link)}.pin h2 a{display:flex;align-items:center;gap:8px}.pin h2 svg{width:16px;height:16px;color:var(--app)}.pin .n{color:var(--muted);font-weight:450;font-variant-numeric:tabular-nums}.pin .n.hot{color:var(--bad)}.pin:is(.tracker,.errors,.cicd,.agents) .kind{display:none}.pin .head form{margin:0}
 dialog{width:min(480px,calc(100% - 32px));padding:20px;border:1px solid var(--edge);border-radius:12px;background:var(--bg);color:var(--ink);box-shadow:var(--shadow)}
 dialog[open]{animation:rise .14s ease-out}
 @keyframes rise{from{opacity:0;transform:translateY(6px) scale(.985)}}

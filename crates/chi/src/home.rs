@@ -15,10 +15,10 @@ use crate::Apps;
 
 const LIMIT: i64 = 50;
 const TILES: [(&str, &str, bool, &str); 4] = [
-    ("My open issues", "in:issues assignee:me is:open", false, "tracker"),
-    ("Open", "in:errors is:open -is:dev", true, "errors"),
-    ("Failed this week", "in:builds is:failed since:7d", true, "cicd"),
-    ("Failed this week", "in:agents is:failed since:7d", true, "agents"),
+    ("Assigned to me", "in:issues assignee:me is:open", false, "tracker"),
+    ("Open errors", "in:errors is:open -is:dev", true, "errors"),
+    ("Failed builds this week", "in:builds is:failed since:7d", true, "cicd"),
+    ("Failed agent jobs this week", "in:agents is:failed since:7d", true, "agents"),
 ];
 const CHIPS: [&str; 10] = [
     "is:open",
@@ -332,10 +332,11 @@ async fn home(
         let landing = shell::APPS.iter().find(|(id, ..)| *id == only).map_or("", |(.., href)| href);
         return Ok(Redirect::to(&ctx.href(&format!("/{landing}"))).into_response());
     }
-    let mut tiles = Vec::new();
+    let mut lists = Vec::new();
     for (name, q, alarming, app) in TILES.into_iter().filter(|(.., app)| ctx.apps.contains(app)) {
-        let n = apps.search(&ctx, q, 100).await?.total();
-        tiles.push((name, q, alarming && n > 0, n, app));
+        let outcome = apps.search(&ctx, q, 100).await?;
+        let rows: Vec<Markup> = outcome.shown("", 5).into_iter().map(row).collect();
+        lists.extend((!rows.is_empty()).then_some((name, q, alarming, count(outcome.total(), 100), app, rows)));
     }
     let mut pins = Vec::new();
     for pin in apps.shell.pins(&ctx).await? {
@@ -354,31 +355,15 @@ async fn home(
         };
         pins.extend((!found.is_empty()).then_some((pin, found)));
     }
-    let mut recent = Vec::new();
-    for ((app, ..), (only, _)) in shell::APPS.iter().zip(FEEDS) {
-        if ctx.apps.contains(app) {
-            recent.extend(apps.activity(ctx.org_id, tracker::viewer(&ctx), only, i64::MAX, 3).await?);
-        }
-    }
-    recent.sort_by_key(|item| Reverse(item.at));
-    let mut seen = std::collections::HashSet::new();
-    recent.retain(|item| seen.insert(item.url.clone()));
-    recent.truncate(10);
     Ok(org_page(
         &ctx,
         "Overview",
         html! {
             header.head data-live="issues inbox builds agents" { h1 { "Overview" } a.button.ghost href="activity" { "All activity" } }
-            div.tiles {
-                @for (id, app, landing) in shell::APPS.into_iter().filter(|(id, ..)| ctx.apps.contains(id)) {
-                    div.tile.(id) {
-                        a href=(landing) { (shell::app_icon(id)) (app) }
-                        div {
-                            @for (name, q, hot, n, _) in tiles.iter().filter(|(.., app)| *app == id) {
-                                a.hot[*hot] href=(search_href(q, "")) { b { (count(*n, 100)) } span { (name) } }
-                            }
-                        }
-                    }
+            @for (name, q, hot, n, app, rows) in &lists {
+                section.pin.(app) {
+                    div.head { h2 { a href=(search_href(q, "")) { (app_icon(app)) (name) span.n.hot[*hot] { (n) } } } }
+                    @for item in rows { (item) }
                 }
             }
             @for (pin, found) in &pins {
@@ -390,8 +375,7 @@ async fn home(
                     @for item in found { (item) }
                 }
             }
-            @if recent.is_empty() { (empty("activity", "Nothing happened yet", "Issues, errors, builds and agent jobs show up here.")) }
-            (feed(&recent))
+            @if lists.is_empty() && pins.is_empty() { (empty("activity", "Nothing needs you", "No issues assigned to you, no open errors and no failures this week.")) }
         },
     )
     .into_response())
