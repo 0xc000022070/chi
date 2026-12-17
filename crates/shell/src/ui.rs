@@ -177,7 +177,7 @@ form.settings label:has(>select){display:flex;align-items:center;justify-content
 #drawer a,#drawer [aria-disabled],#drawer .foot button{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;height:40px;padding:0 10px;border:0;border-radius:7px;background:none;font-size:14px;font-weight:450;color:color-mix(in srgb,var(--ink) 82%,var(--muted))}
 #drawer [aria-disabled]{color:var(--muted);cursor:not-allowed}
 #drawer a:hover,#drawer .foot button:hover{background:var(--surface);color:var(--ink)}
-#drawer a[aria-current]{background:var(--raise);color:var(--ink);font-weight:500}
+#drawer a[aria-current]{background:var(--raise);color:var(--ink);font-weight:500}#drawer:has(>a[aria-current],div:not(.apps)>a[aria-current]) .apps a[aria-current]{background:none}
 #drawer svg{width:16px;height:16px;color:var(--muted)}
 #drawer a[aria-current] svg{color:var(--ink)}
 #drawer .apps svg,#drawer .apps a[aria-current] svg{color:var(--app,var(--muted))}
