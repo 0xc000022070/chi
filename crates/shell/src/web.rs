@@ -287,7 +287,8 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
     let welcome = apps.is_none();
     let apps = apps.unwrap_or_else(|| enabled(""));
     *req.uri_mut() = inner;
-    req.extensions_mut().insert(Ctx {
+    let navigation = is_navigation(&req);
+    let ctx = Ctx {
         org_id: org.id,
         org_name: org.name,
         slug: org.slug,
@@ -298,8 +299,52 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
         apps,
         welcome,
         pins,
-    });
-    next.run(req).await
+    };
+    req.extensions_mut().insert(ctx.clone());
+    let response = next.run(req).await;
+    if navigation {
+        error_page(&ctx, response)
+    } else {
+        response
+    }
+}
+
+fn is_navigation(req: &Request) -> bool {
+    req.method() == axum::http::Method::GET
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|accept| accept.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"))
+}
+
+/// Swaps a bare error response for an org page so app and browser users get a way back.
+fn error_page(ctx: &Ctx, response: Response) -> Response {
+    let status = response.status();
+    let is_html = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/html"));
+    let Some((title, text)) = error_copy(status).filter(|_| !is_html) else {
+        return response;
+    };
+    let body = html! { (empty("search", title, text)) p.back { a href={ "/" (ctx.slug) } { "Back to overview" } } };
+    (status, org_page(ctx, title, body)).into_response()
+}
+
+fn error_copy(status: StatusCode) -> Option<(&'static str, &'static str)> {
+    match status {
+        StatusCode::NOT_FOUND => Some((
+            "Page not found",
+            "The link may be old, or what it pointed to was deleted.",
+        )),
+        StatusCode::FORBIDDEN => {
+            Some(("No access", "Your role in this org cannot open this page."))
+        }
+        _ if status.is_server_error() => Some(("Something went wrong", "Try again in a moment.")),
+        _ => None,
+    }
 }
 
 async fn events(State(shell): State<Shell>, Extension(ctx): Extension<Ctx>) -> Response {
@@ -1452,6 +1497,17 @@ mod tests {
         assert_eq!(local_path("https://evil.test"), "/");
         assert_eq!(local_path("/\\evil.test"), "/");
         assert_eq!(local_path(""), "/");
+    }
+
+    #[test]
+    fn only_dead_ends_get_an_error_page() {
+        assert_eq!(
+            error_copy(StatusCode::NOT_FOUND).unwrap().0,
+            "Page not found"
+        );
+        assert!(error_copy(StatusCode::BAD_GATEWAY).is_some());
+        assert_eq!(error_copy(StatusCode::BAD_REQUEST), None);
+        assert_eq!(error_copy(StatusCode::OK), None);
     }
 
     #[test]
