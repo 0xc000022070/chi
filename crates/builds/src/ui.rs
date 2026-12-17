@@ -176,7 +176,7 @@ async fn builds(
                     span class={ "dot " (row.status) } {}
                     span.title {
                         b { (name) " " (row.version) }
-                        small { (glyph(kind)) (row.branch) " · " (short(&row.commit)) " · " (row.builder) }
+                        small { (glyph(kind)) (row.branch) " · " (short(&row.commit)) @if !row.builder.is_empty() { " · " (row.builder) } }
                     }
                     span.meta { @if !row.tag.is_empty() { span.chip { (row.tag) } } }
                     @if row.status != "finished" { span class={ "badge " (row.status) } { (row.status) } }
@@ -329,7 +329,7 @@ fn facts(build: &Build, repo: Option<&shell::Repo>) -> Markup {
                     None => (short(&build.commit)),
                 }
             }
-            dt { "Built by" } dd { (build.builder) }
+            @if !build.builder.is_empty() { dt { "Built by" } dd { (build.builder) } }
             dt { "Started" } dd { (when(build.started_at)) }
             @if let Some(end) = build.finished_at { dt { "Took" } dd { (took(end - build.started_at)) } }
         }

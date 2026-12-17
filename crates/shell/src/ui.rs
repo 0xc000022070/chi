@@ -56,6 +56,7 @@ pre,code{font:12.5px/1.65 mono,ui-monospace,monospace}
 pre{overflow-x:auto;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .md code{padding:1px 5px;border-radius:4px;background:var(--raise)}.md pre code{padding:0;background:none}
 .frame{padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.dsn{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}.dsn>.dim{margin-right:auto}.dsn pre{flex-basis:100%;margin:0}.dsn button{height:30px;padding:0 10px;font-size:13px}
 .reply{margin:10px 0 0 10px;padding-left:16px;border-left:2px solid var(--line)}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 24px;align-items:baseline;margin:0 0 16px}
 dt::first-letter{text-transform:uppercase}
@@ -312,7 +313,7 @@ form.plan input.big,#create input.big{width:100%;height:auto;padding:4px 0;borde
 form.plan input.quiet{width:100%;height:auto;padding:4px 0;border:0;background:none;box-shadow:none;color:var(--muted)}
 .props{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}.props label{display:grid;gap:4px;margin:0;font-size:12px}.props label:has(>input[type=checkbox]){display:flex;align-self:end;height:34px}.props select,.props input:not([type=checkbox]){height:34px;margin:0;font-size:13px;max-width:220px}
 .split.doc{grid-template-rows:auto 1fr;row-gap:0}.split.doc>aside{grid-column:2;grid-row:1/3}.split.doc>div{grid-column:1;min-width:0}.split.doc h1{margin:8px 0 10px}.split.doc h2{margin:28px 0 8px;font-size:14px}.split.doc .md{font-size:15px}.split.doc .head:has(>h2){justify-content:flex-start;flex-wrap:nowrap;margin:28px 0 8px}.split.doc .head>h2{margin:0}
-.split>aside .props{display:grid;gap:2px;margin:0 0 12px}.split>aside .props label{display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px;align-items:center;min-height:30px;font-size:13px;font-weight:400}.split>aside .props :is(select,input:not([type=checkbox])){width:calc(100% + 8px);max-width:none;height:30px;margin:0 0 0 -8px;padding:0 8px;border-color:transparent;background:none}.split>aside .props :is(select,input):hover{background:var(--surface)}
+.split>aside .props{display:grid;gap:2px;margin:0 0 12px}.split>aside .props label{display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px;align-items:center;min-height:30px;font-size:13px;font-weight:400}.split>aside .props :is(select,input:not([type=checkbox])){width:calc(100% + 8px);max-width:none;height:30px;margin:0 0 0 -8px;padding:0 8px;border-color:transparent;background:none}.split>aside .props :is(select,input):hover{background:var(--surface)}.split>aside .props label:has(>input[type=checkbox]){display:flex;height:30px}
 .split>aside dl{margin-bottom:12px}.split>aside .prop{display:contents}.split>aside dd:has(>:is(svg,.avatar)){display:flex;align-items:center;gap:8px}.split>aside dd>:is(svg,.avatar){width:16px;height:16px}.split>aside dd>.avatar{font-size:7px}.split>aside dd>:is(svg,.avatar)+select{flex:1;width:auto;min-width:0}
 .facts{padding-top:12px;border-top:1px solid var(--line);font-size:12px;line-height:1.8}
 .progress{display:grid;gap:8px;margin-bottom:16px}.progress>span{display:flex;align-items:baseline;justify-content:space-between}.progress strong{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -349,17 +350,18 @@ main table{width:100%;border-collapse:collapse;font-size:13px}main th{font-weigh
 .dock{position:fixed;left:0;right:0;bottom:0;display:flex;height:calc(56px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);border-top:1px solid var(--line);background:var(--bg)}
 .dock a{flex:1;display:grid;place-content:center;justify-items:center;gap:3px;font-size:11px;font-weight:500;color:var(--muted)}.dock a svg{width:20px;height:20px}.dock a[aria-current]{color:var(--ink)}.dock a[aria-current] svg{color:var(--accent)}
 .app .dock{display:none}
+@media(hover:none){.line:not(.at):hover,.table a.trow:hover{background:none}a:is(.line,.item,.trow,.row,.card):active{background:var(--hover)}}
 @media(max-width:899px){
 .org .crumb,.org .crumb+.head{padding-left:48px}
 :is(.crumb,.path) :is(a,i,svg){display:none}:is(.crumb,.path) strong{font-size:15px;font-weight:600}.trail li{grid-template-columns:8px minmax(0,1fr) auto}.trail li span:nth-child(2){grid-column:2}.trail li span:nth-child(3){grid-column:2/4}.trail li span:nth-child(4){grid-row:1;grid-column:3}.crumb+.head h1{font-size:15px}
-.org #status{bottom:calc(56px + env(safe-area-inset-bottom))}.app .org #status{bottom:0}
+.org #status{bottom:calc(56px + env(safe-area-inset-bottom))}.app #status{display:none}
 .org:is(.tracker,.errors,.cicd,.agents) #status{display:none}
 .crumb+.head .links{overflow-x:auto;scrollbar-width:none}.crumb+.head:has(.links){flex-wrap:wrap;height:auto;padding-block:8px;gap:6px}.crumb+.head:has(.links) h1{flex-basis:100%;line-height:32px}.crumb+.head:has(.links) .links{flex-basis:100%;margin-left:-48px;padding-left:6px}
 main:has(.crumb+.head .links) .group{position:static}
 .split{grid-template-columns:minmax(0,1fr);gap:24px}.split.doc>aside,.split.doc>div{grid-column:1;grid-row:auto}.split>aside{position:static;padding:16px 0 0;border:0;border-top:1px solid var(--line)}
 .split>aside dt,.split>aside dd{min-height:40px}.split>aside dl select,.split>aside dl input{height:40px;font-size:15px}
 }
-@media(max-width:600px){h1{font-size:22px}.tiles{grid-template-columns:1fr 1fr;gap:8px}.tile{padding:12px}.tile>a{margin-bottom:8px}.tile b{font-size:22px}.tile span{font-size:11.5px;line-height:1.3;display:block}.line.tall>.meter{display:none}.widgets header:has(form){flex-wrap:wrap}.widgets header form.auto{width:100%}.timeline .tl-lane{grid-template-columns:120px minmax(640px,1fr)}form.stack{max-width:none}form.stack button{width:100%}
+@media(max-width:600px){h1{font-size:22px}.gate{margin-top:32px}.triage{flex-wrap:wrap;gap:0;padding:0 0 10px;border-bottom:1px solid var(--line)}.triage .line{flex-basis:100%;border:0}.triage form{padding:0 var(--pad)}.tabs{padding-right:24px;mask-image:linear-gradient(to left,transparent,#000 24px)}.tiles{grid-template-columns:1fr 1fr;gap:8px}.tile{padding:12px}.tile>a{margin-bottom:8px}.tile b{font-size:22px}.tile span{font-size:11.5px;line-height:1.3;display:block}.line.tall>.meter{display:none}.widgets header:has(form){flex-wrap:wrap}.widgets header form.auto{width:100%}.timeline .tl-lane{grid-template-columns:120px minmax(640px,1fr)}form.stack{max-width:none}form.stack button{width:100%}
 main table{display:block;overflow-x:auto;white-space:nowrap}.line .meta,.line .when,.table .thead,.line .spark,.line.tall .took{display:none}.head .opt{display:none}.line.tall .when{display:block;width:auto}.line .title{font-size:15px}
 .line:not(.tall) input[type=checkbox]{display:none}
 .table .trow{grid-template-columns:minmax(0,1fr) auto}.table .trow>span:not(:first-child):not(:last-child){display:none}.table .trow.insight{grid-template-columns:minmax(0,1fr) auto auto}.table .trow.insight>span:not(:first-child){display:block}

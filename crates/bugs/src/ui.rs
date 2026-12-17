@@ -663,9 +663,11 @@ async fn projects(
         &ctx,
         "projects",
         html! {
-            h1 { "Projects" }
+            header.head {
+                h1 { "Projects" }
+                @if maintainer { button onclick="document.getElementById('new-project').showModal()" { "New project" } }
+            }
             @if maintainer {
-                button.primary onclick="document.getElementById('new-project').showModal()" { "new project" }
                 dialog #new-project aria-labelledby="new-project-title" {
                     form.stack method="post" {
                         h2 #new-project-title { "New project" }
@@ -680,7 +682,7 @@ async fn projects(
                         label { "Frame path prefix to strip" input name="path_prefix" placeholder="/workspace/"; }
                         div.actions {
                             button.primary { "Create" }
-                            button type="button" onclick="this.closest('dialog').close()" { "cancel" }
+                            button type="button" onclick="this.closest('dialog').close()" { "Cancel" }
                         }
                     }
                 }
@@ -694,10 +696,12 @@ async fn projects(
                     }
                     @if maintainer {
                         @for (key, label) in &row.keys {
-                            div {
-                                span.dim { (label) } " "
+                            @let dsn = format!("{scheme}://{key}@{host}/{}", row.id);
+                            div.dsn {
+                                span.dim { (label) }
+                                button type="button" data-copy=(dsn) { "Copy" }
                                 form.inline method="post" action={ (BASE) "/keys/" (key) "/revoke" } { button { "Revoke" } }
-                                pre { (scheme) "://" (key) "@" (host) "/" (row.id) }
+                                pre { (dsn) }
                             }
                         }
                         form.inline method="post" action={ (BASE) "/projects/" (row.id) "/keys" } {
