@@ -117,9 +117,15 @@ pub async fn run(phone: &Path, args: &[&OsStr], secs: u64) -> Result<Ran, String
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     let said = stderr.trim().lines().rev().take(20).collect::<Vec<_>>();
+    let said = said.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let ok = out.status.success();
     Ok(Ran {
-        ok: out.status.success(),
-        said: said.into_iter().rev().collect::<Vec<_>>().join("\n"),
+        said: if said.is_empty() && !ok {
+            out.status.to_string()
+        } else {
+            said
+        },
+        ok,
         stdout,
     })
 }
