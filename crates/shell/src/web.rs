@@ -173,6 +173,7 @@ impl Shell {
             )
             .with_state(self.clone())
             .fallback_service(middleware::from_fn_with_state(self.clone(), guard).layer(org_side))
+            .layer(middleware::from_fn(hub_errors))
             .layer(middleware::from_fn_with_state(self.clone(), visit));
         api.merge(pages)
     }
@@ -302,11 +303,27 @@ async fn guard(State(shell): State<Shell>, mut req: Request, next: Next) -> Resp
     };
     req.extensions_mut().insert(ctx.clone());
     let response = next.run(req).await;
-    if navigation {
-        error_page(&ctx, response)
-    } else {
-        response
+    if !navigation {
+        return response;
     }
+    let home = (format!("/{}", ctx.slug), "Back to overview");
+    error_page(response, home, |title, body| org_page(&ctx, title, body))
+}
+
+async fn hub_errors(req: Request, next: Next) -> Response {
+    let navigation = is_navigation(&req);
+    let signed_in = req
+        .extensions()
+        .get::<Visit>()
+        .is_some_and(|visit| visit.user.is_some());
+    let response = next.run(req).await;
+    if !navigation {
+        return response;
+    }
+    let home = ("/".to_owned(), "Your orgs");
+    error_page(response, home, |title, body| {
+        hub_page(title, signed_in, html! { div.gate { (body) } })
+    })
 }
 
 fn is_navigation(req: &Request) -> bool {
@@ -318,8 +335,12 @@ fn is_navigation(req: &Request) -> bool {
             .is_some_and(|accept| accept.contains("text/html"))
 }
 
-/// Swaps a bare error response for an org page so app and browser users get a way back.
-fn error_page(ctx: &Ctx, response: Response) -> Response {
+/// Swaps a bare error response for a full page so app and browser users get a way back.
+fn error_page(
+    response: Response,
+    (href, label): (String, &str),
+    page: impl FnOnce(&str, Markup) -> axum::response::Html<String>,
+) -> Response {
     let status = response.status();
     let is_html = response
         .headers()
@@ -329,8 +350,8 @@ fn error_page(ctx: &Ctx, response: Response) -> Response {
     let Some((title, text)) = error_copy(status).filter(|_| !is_html) else {
         return response;
     };
-    let body = html! { (empty("search", title, text)) p.back { a href={ "/" (ctx.slug) } { "Back to overview" } } };
-    (status, org_page(ctx, title, body)).into_response()
+    let body = html! { (empty("search", title, text)) p.back { a href=(href) { (label) } } };
+    (status, page(title, body)).into_response()
 }
 
 fn error_copy(status: StatusCode) -> Option<(&'static str, &'static str)> {
@@ -339,6 +360,7 @@ fn error_copy(status: StatusCode) -> Option<(&'static str, &'static str)> {
             "Page not found",
             "The link may be old, or what it pointed to was deleted.",
         )),
+        StatusCode::GONE => Some(("Invite expired", "Ask an owner for a new invite link.")),
         StatusCode::FORBIDDEN => {
             Some(("No access", "Your role in this org cannot open this page."))
         }
