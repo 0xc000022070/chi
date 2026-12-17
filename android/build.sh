@@ -18,7 +18,7 @@ rm -rf out && mkdir -p out/classes out/dex
     --version-code "$code" --version-name "${commit:0:7}" out/res.zip
 printf 'package app.chi;\n\nfinal class Host {\n    static final String URL = "%s";\n}\n' "$url" > out/gen/app/chi/Host.java
 javac -nowarn -source 17 -target 17 -cp "$platform" -d out/classes out/gen/app/chi/R.java out/gen/app/chi/Host.java src/app/chi/Main.java
-java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 33 --lib "$platform" --output out/dex out/classes/app/chi/*.class
+java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 29 --lib "$platform" --output out/dex out/classes/app/chi/*.class
 (cd out/dex && zip -q ../unsigned.apk classes.dex)
 "$tools/zipalign" -f 4 out/unsigned.apk out/aligned.apk
 

@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.chi">
-    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <permission android:name="app.chi.INSTALLED" android:protectionLevel="signature" />
+    <uses-permission android:name="app.chi.INSTALLED" />
     <application android:label="chi" android:icon="@mipmap/icon" android:theme="@style/App">
         <activity
             android:name=".Main"

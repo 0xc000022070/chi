@@ -1,9 +1,10 @@
 <resources>
-    <color name="bg">#f3f3f1</color>
-    <color name="ink">#18191b</color>
-    <color name="muted">#5c6066</color>
-    <color name="line">#cfcfca</color>
-    <color name="surface">#e8e8e5</color>
+    <bool name="light">true</bool>
+    <color name="bg">#ffffff</color>
+    <color name="ink">#191a1c</color>
+    <color name="muted">#62666d</color>
+    <color name="line">#e8e8e5</color>
+    <color name="surface">#eaeae7</color>
     <color name="accent">#ff4a1f</color>
     <color name="icon_bg">#18191b</color>
     <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">
@@ -11,5 +12,10 @@
         <item name="android:windowActionBar">false</item>
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:colorAccent">@color/accent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+        <item name="android:windowLightNavigationBar">@bool/light</item>
     </style>
 </resources>
