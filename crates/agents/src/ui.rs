@@ -5,9 +5,9 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use maud::{PreEscaped, html};
+use maud::{Markup, PreEscaped, html};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, Visit, ago, hub_page, org_page, utc};
+use shell::{app_icon, Ctx, Failure, Role, Visit, empty, hub_page, markdown, org_page, path, took, when};
 
 use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Request};
 
@@ -46,7 +46,7 @@ impl Agents {
         Ok(if busy == 0 {
             String::new()
         } else {
-            html! { a href=(BASE) { "[*]" b { (busy) " agent jobs" } "working" } }.into_string()
+            html! { a href=(BASE) { (app_icon("agents")) b { (busy) " agent jobs" } "working" } }.into_string()
         })
     }
 }
@@ -55,6 +55,11 @@ impl Agents {
 struct Tab {
     #[serde(default)]
     status: String,
+}
+
+fn headline(prompt: &str) -> String {
+    let line = prompt.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    line.chars().take(120).collect()
 }
 
 async fn jobs(
@@ -66,35 +71,43 @@ async fn jobs(
     let rows = agents.jobs(ctx.org_id, &status, 200).await?;
     Ok(org_page(
         &ctx,
-        "agents",
+        "Agent jobs",
         html! {
+            header.head {
+                h1 { "Agent jobs" }
+                div.actions {
+                    @if visit.user.as_ref().is_some_and(crate::accounts::admin) { a.button.quiet href=(ACCOUNTS) { "Accounts" } }
+                    @if ctx.role >= Role::Maintainer {
+                        details.display.wide {
+                            summary data-key="c" { "New job" }
+                            form method="post" action=(BASE) {
+                                label { "Agent" select name="agent" { @for (name, _) in AGENTS { option { (name) } } } }
+                                label { "Prompt" textarea name="prompt" rows="6" required {} }
+                                label { "Model" input name="model" placeholder="Default"; }
+                                label { "System prompt" textarea name="system" rows="2" {} }
+                                label { "Timeout in seconds" input name="timeout" type="number" min="10" max="1800" value=(DEFAULT_TIMEOUT); }
+                                button.primary { "Queue job" }
+                            }
+                        }
+                    }
+                }
+            }
             div.tabs data-live="agents" {
                 @for tab in TABS {
                     a href={ (BASE) "?status=" (tab) } aria-current=[(tab == status).then_some("page")] { (if tab.is_empty() { "all" } else { tab }) }
                 }
             }
-            @if visit.user.as_ref().is_some_and(crate::accounts::admin) { p { a href=(ACCOUNTS) { "agent accounts" } } }
-            @if ctx.role >= Role::Maintainer {
-                details {
-                    summary data-key="c" { "new job" }
-                    form method="post" action=(BASE) {
-                        label { "agent " select name="agent" { @for (name, _) in AGENTS { option { (name) } } } }
-                        label { "model " input name="model" placeholder="default"; }
-                        label { "timeout (s) " input name="timeout" type="number" min="10" max="1800" value=(DEFAULT_TIMEOUT); }
-                        label { "system " textarea name="system" rows="2" {} }
-                        label { "prompt " textarea name="prompt" rows="8" required {} }
-                        button { "queue" }
-                    }
-                }
-            }
-            @if rows.is_empty() { p.dim { "No jobs." } }
+            @if rows.is_empty() { (empty("agents", "No jobs", "Mention an agent in an issue, or queue a job here.")) }
             @for row in &rows {
-                a.row href={ (BASE) "/" (row.id) } {
-                    strong { span.dim { "#" (row.id) } " " (row.agent) @if !row.model.is_empty() { " " span.dim { (row.model) } } }
-                    span {
-                        span class={ "badge " (row.status) } { (row.status) }
-                        " " (row.source) " · " (row.requester) " · " (ago(row.created_at))
+                a.line.tall href={ (BASE) "/" (row.id) } {
+                    span class={ "dot " (row.status) } {}
+                    span.title {
+                        b { (headline(&row.prompt)) }
+                        small { (row.agent) @if !row.model.is_empty() { " " (row.model) } " · " (row.source) " · " (row.requester) }
                     }
+                    @if row.status != "done" { span class={ "badge " (row.status) } { (row.status) } }
+                    span.num.took { @if let (Some(start), Some(end)) = (row.started_at, row.finished_at) { (took(end - start)) } }
+                    span.when { (when(row.created_at)) }
                 }
             }
         },
@@ -149,28 +162,40 @@ async fn job(
         &ctx,
         &title,
         html! {
-            h1 { (title) }
-            dl data-live=[active.then_some("agents")] {
-                dt { "status" } dd { span class={ "badge " (job.status) } { (job.status) } }
-                dt { "agent" } dd { (job.agent) @if !job.model.is_empty() { " " (job.model) } }
-                dt { "source" } dd { (job.source) }
-                dt { "requested by" } dd { (job.requester) }
-                dt { "timeout" } dd { (job.timeout) "s" }
-                dt { "queued" } dd { (utc(job.created_at)) }
-                @if let Some(at) = job.started_at { dt { "started" } dd { (utc(at)) } }
-                @if let Some(at) = job.finished_at { dt { "ended" } dd { (utc(at)) } }
-            }
-            @if ctx.role >= Role::Maintainer {
-                @if active {
-                    form method="post" action={ (BASE) "/" (id) "/cancel" } { button { "cancel" } }
-                } @else {
-                    form method="post" action={ (BASE) "/" (id) "/retry" } { button { "run again" } }
+            header.head {
+                (path("agents", BASE, "Agents", &format!("#{id}")))
+                @if ctx.role >= Role::Maintainer {
+                    div.actions {
+                        @if active {
+                            form.inline method="post" action={ (BASE) "/" (id) "/cancel" } { button { "Cancel" } }
+                        } @else {
+                            form.inline method="post" action={ (BASE) "/" (id) "/retry" } { button { "Run again" } }
+                        }
+                    }
                 }
             }
-            @if !job.error.is_empty() { h2 { "Error" } pre { (job.error) } }
-            @if !job.output.is_empty() { h2 { "Answer" } pre { (job.output) } }
-            @if !job.system.is_empty() { h2 { "System" } pre { (job.system) } }
-            h2 { "Prompt" } pre { (job.prompt) }
+            div.split data-live=[active.then_some("agents")] {
+                div {
+                    h1 { (headline(&job.prompt)) }
+                    @if !job.error.is_empty() { p.error { (job.error) } }
+                    @if !job.output.is_empty() { h2 { "Answer" } div.md { (markdown(&job.output)) } }
+                    @if active { p.dim { "The answer shows up here when the agent is done." } }
+                    details.step open[job.output.is_empty()] { summary { "Prompt" } pre { (job.prompt) } }
+                    @if !job.system.is_empty() { details.step { summary { "System prompt" } pre { (job.system) } } }
+                }
+                aside {
+                    h3 { "Details" }
+                    dl {
+                        dt { "Status" } dd { span class={ "badge " (job.status) } { (job.status) } }
+                        dt { "Agent" } dd { (job.agent) @if !job.model.is_empty() { " " (job.model) } }
+                        dt { "Source" } dd { (job.source) }
+                        dt { "Asked by" } dd { (job.requester) }
+                        dt { "Queued" } dd { (when(job.created_at)) }
+                        @if let (Some(start), Some(end)) = (job.started_at, job.finished_at) { dt { "Took" } dd { (took(end - start)) } }
+                        dt { "Timeout" } dd { (took(job.timeout)) }
+                    }
+                }
+            }
         },
     ))
 }
@@ -211,6 +236,33 @@ async fn retry(
     Ok(Redirect::to(&ctx.href(&format!("/{BASE}/{id}"))))
 }
 
+fn login_progress(login: Option<&Result<crate::accounts::View, ()>>) -> Markup {
+    let view = match login {
+        None => return html! {},
+        Some(Err(())) => return html! { p.dim { "Another session is signing an account in right now." } },
+        Some(Ok(view)) => view,
+    };
+    html! {
+        section.said {
+            header { strong { "Signing in to " (view.agent) } }
+            @if let Some(outcome) = &view.outcome {
+                p { "Login " (outcome) "." }
+            } @else {
+                @if !view.url.is_empty() { p { "Open " a href=(view.url) target="_blank" rel="noopener noreferrer" { (view.url) } } }
+                @if !view.code.is_empty() { p { "and enter the code " code { (view.code) } } }
+                @if view.url.is_empty() && view.code.is_empty() { p.dim { "Waiting for the CLI…" } }
+                @if view.awaiting_code {
+                    form method="post" action={ (ACCOUNTS) "/session/" (view.id) "/code" } {
+                        label { "Code" input name="code" autocomplete="off" required; }
+                        button.primary { "Submit" }
+                    }
+                }
+                form method="post" action={ (ACCOUNTS) "/session/" (view.id) "/cancel" } { button { "Cancel" } }
+            }
+        }
+    }
+}
+
 async fn account_page(
     State(agents): State<Agents>,
     Extension(visit): Extension<Visit>,
@@ -232,47 +284,32 @@ async fn account_page(
     let fresh = agents.shell.fresh_sign_in(&headers).await?;
     let running = matches!(&login, Some(Ok(view)) if view.outcome.is_none());
     Ok(hub_page(
-        "agent accounts",
+        "Agent accounts",
         true,
         html! {
-            h1 { "agent accounts" }
             @if running { script { (PreEscaped("setTimeout(function reload(){document.activeElement.matches('input')?setTimeout(reload,3000):location.reload()},3000)")) } }
-            @match &login {
-                Some(Err(())) => p.dim { "Another sign-in is running an account login." },
-                Some(Ok(view)) => {
-                    h2 { (view.agent) " login" }
-                    @if let Some(outcome) = &view.outcome {
-                        p { "Login " (outcome) "." }
-                    } @else {
-                        @if !view.url.is_empty() { p { "Open " a href=(view.url) target="_blank" rel="noopener noreferrer" { (view.url) } } }
-                        @if !view.code.is_empty() { p { "and enter the code " code { (view.code) } } }
-                        @if view.url.is_empty() && view.code.is_empty() { p.dim { "Waiting for the CLI..." } }
-                        @if view.awaiting_code {
-                            form method="post" action={ (ACCOUNTS) "/session/" (view.id) "/code" } {
-                                label { "code " input name="code" autocomplete="off" required; }
-                                button { "submit" }
+            div.gate {
+                h1 { "Agent accounts" }
+                p.dim { "The accounts coding agents run with on this machine." }
+                (login_progress(login.as_ref()))
+                div.box {
+                    @for (name, title, (logged_in, label)) in [("claude", "Claude", &claude), ("codex", "Codex", &codex)] {
+                        div.item {
+                            span class={ "dot " @if *logged_in { "ok" } } {}
+                            span.title { strong { (title) } small { @if !*logged_in { "Not signed in" } @else if label.is_empty() { "Signed in" } @else { (label) } } }
+                            @if fresh {
+                                form method="post" action={ (ACCOUNTS) "/" (name) "/" (if *logged_in { "logout" } else { "login" }) } {
+                                    button { (if *logged_in { "Sign out" } else { "Sign in" }) }
+                                }
                             }
                         }
-                        form method="post" action={ (ACCOUNTS) "/session/" (view.id) "/cancel" } { button { "cancel" } }
-                    }
-                },
-                None => {},
-            }
-            @for (name, (logged_in, label)) in [("claude", &claude), ("codex", &codex)] {
-                h2 { (name) }
-                p {
-                    @if *logged_in { "logged in" @if !label.is_empty() { " · " (label) } } @else { "not logged in" }
-                }
-                @let action = if *logged_in { "logout" } else { "login" };
-                @if fresh {
-                    form method="post" action={ (ACCOUNTS) "/" (name) "/" (action) } {
-                        button { (if *logged_in { "log out" } else { "log in" }) }
                     }
                 }
-            }
-            @if !fresh {
-                form method="post" action={ "/logout?next=" (shell::url_encode(ACCOUNTS)) } {
-                    (crate::accounts::STALE) " " button { "sign out" }
+                @if !fresh {
+                    form method="post" action={ "/logout?next=" (shell::url_encode(ACCOUNTS)) } {
+                        p.dim { (crate::accounts::STALE) }
+                        button { "Sign out" }
+                    }
                 }
             }
         },
@@ -351,7 +388,7 @@ impl Agents {
             .map(|job| shell::Item {
                 at: job.finished_at.or(job.started_at).unwrap_or(job.created_at),
                 kind: "agent",
-                title: format!("{} · {}", job.agent, job.prompt.lines().find(|line| !line.trim().is_empty()).unwrap_or("").chars().take(120).collect::<String>()),
+                title: format!("{} · {}", job.agent, headline(&job.prompt)),
                 url: format!("{BASE}/{}", job.id),
                 badge: job.status,
                 detail: [job.requester, job.source, job.model]

@@ -8,7 +8,7 @@ use axum::{
 use maud::html;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shell::{Ctx, Failure, Role, glyph, org_page, repo_glyph, utc};
+use shell::{Ctx, Failure, Role, empty, glyph, org_page, path, repo_glyph, took, utc, when};
 
 use crate::{RUN_COLUMNS, Run, Runs, routine, run_row, text};
 
@@ -158,33 +158,44 @@ async fn runs(
     };
     Ok(org_page(
         &ctx,
-        "runs",
+        "Runs",
         html! {
-            @if ctx.role >= Role::Maintainer && !repos.is_empty() {
-                form method="post" action=(BASE) {
-                    select name="repo" aria-label="Repo" { @for repo in &repos { option value=(repo.id) { (repo.name) } } }
-                    " " input name="pipeline" required aria-label="Pipeline" placeholder="pipeline";
-                    " " input name="reference" required aria-label="Branch or commit" placeholder="branch or commit";
-                    @if ctx.role >= Role::Owner {
-                        " " input type="password" name="password" autocomplete="current-password" aria-label="Password, for production pipelines" placeholder="password, production only";
+            header.head {
+                h1 { "Runs" }
+                @if ctx.role >= Role::Maintainer && !repos.is_empty() {
+                    details.display {
+                        summary data-key="c" { "Start pipeline" }
+                        form method="post" action=(BASE) {
+                            label { "Repo" select name="repo" { @for repo in &repos { option value=(repo.id) { (repo.name) } } } }
+                            label { "Pipeline" input name="pipeline" required; }
+                            label { "Branch or commit" input name="reference" required; }
+                            @if ctx.role >= Role::Owner {
+                                label { "Password, production only" input type="password" name="password" autocomplete="current-password"; }
+                            }
+                            button.primary { "Start" }
+                        }
                     }
-                    " " button { "start pipeline" }
                 }
             }
             div data-live="runs" {
-                @if rows.is_empty() { p.dim { "No runs." } }
+                @if rows.is_empty() { (empty("runs", "No runs yet", "Pipelines and routines started by a push, a schedule or a person show up here.")) }
                 @for row in &rows {
                     @let (kind, name) = repo(row.repo_id);
-                    a.row href={ (BASE) "/" (row.id) } {
-                        strong { (glyph(kind)) (name) " " (row.kind) " " (row.name) " " span.dim { "#" (row.id) } }
-                        span {
-                            span class={ "badge " (row.status) } { (row.status) }
-                            " " (row.branch) " " (short(&row.commit)) " · " (row.trigger)
-                            " · " (utc(row.queued_at))
-                            @if let Some([skill, agent, output]) = routine_of(row) { " · " (skill) " · " (agent) " → " (output) }
-                            @if !row.builder.is_empty() { " · " (row.builder) }
-                            @if !row.note.is_empty() { " · " span.dim { (row.note) } }
+                    a.line.tall href={ (BASE) "/" (row.id) } {
+                        span class={ "dot " (row.status) } {}
+                        span.title {
+                            b { (name) " " (row.name) }
+                            small {
+                                (glyph(kind)) (row.branch) " · " (short(&row.commit)) " · " (row.trigger)
+                                @if let Some([skill, agent, output]) = routine_of(row) { " · " (skill) " · " (agent) " → " (output) }
+                                @if !row.builder.is_empty() { " · " (row.builder) }
+                                @if !row.note.is_empty() { " · " (row.note) }
+                            }
                         }
+                        span.meta { span.chip { (row.kind) } }
+                        @if row.status != "ok" { span class={ "badge " (row.status) } { (row.status) } }
+                        span.num.took { @if let (Some(start), Some(end)) = (row.started_at, row.finished_at) { (took(end - start)) } }
+                        span.when { (when(row.queued_at)) }
                     }
                 }
             }
@@ -240,36 +251,42 @@ async fn run(
         &ctx,
         &format!("run #{id}"),
         html! {
-            div data-live="runs" {
-                h1 { (run.kind) " " (run.name) " " span.dim { "#" (run.id) } }
-                dl {
-                    dt { "status" } dd { span class={ "badge " (run.status) } { (run.status) } }
-                    @if !run.note.is_empty() { dt { "note" } dd { (run.note) } }
-                    dt { "repo" } dd { (repo.as_ref().map_or("?", |repo| repo.name.as_str())) }
-                    dt { "branch" } dd { (run.branch) }
-                    dt { "commit" } dd {
-                        @match repo.as_ref().filter(|repo| !repo.url.is_empty()) {
-                            Some(repo) => a href={ (repo.url) "/commit/" (run.commit) } { (run.commit) },
-                            None => (run.commit),
-                        }
-                    }
-                    dt { "trigger" } dd { (run.trigger) }
-                    @if !run.builder.is_empty() { dt { "builder" } dd { (run.builder) " " span.dim { (run.system) } } }
-                    dt { "queued" } dd { (utc(run.queued_at)) }
-                    @if let Some(at) = run.started_at { dt { "started" } dd { (utc(at)) } }
-                    @if let Some(at) = run.finished_at { dt { "finished" } dd { (utc(at)) } }
-                    @if let Some([skill, agent, output]) = routine_of(&run) {
-                        dt { "skill" } dd { (skill) }
-                        dt { "agent" } dd { (agent) }
-                        dt { "output" } dd {
-                            @if run.output.starts_with("https://") { a href=(run.output) { (output) " " (run.output) } }
-                            @else if run.output.is_empty() { span.dim { (output) } }
-                            @else { pre { (run.output) } }
-                        }
-                    }
-                    @if let Some(build) = run.build_id { dt { "build" } dd { a href=(ctx.href(&format!("/builds/{build}"))) { "#" (build) } } }
+            header.head { (path("runs", BASE, "Runs", &format!("#{id}"))) }
+            div.split data-live="runs" {
+                div {
+                    h1 { (run.kind) " " (run.name) }
+                    @if log.is_empty() { (empty("runs", "No log", "This run wrote no output.")) } @else { h2 { "Log" } pre.log { (log) } }
                 }
-                @if !log.is_empty() { h2 { "Log" } pre { (log) } }
+                aside {
+                    h3 { "Details" }
+                    dl {
+                        dt { "Status" } dd { span class={ "badge " (run.status) } { (run.status) } }
+                        @if !run.note.is_empty() { dt { "Note" } dd { (run.note) } }
+                        dt { "Repo" } dd { (repo.as_ref().map_or("?", |repo| repo.name.as_str())) }
+                        dt { "Branch" } dd { (run.branch) }
+                        dt { "Commit" } dd {
+                            @match repo.as_ref().filter(|repo| !repo.url.is_empty()) {
+                                Some(repo) => a href={ (repo.url) "/commit/" (run.commit) } { (short(&run.commit)) },
+                                None => (short(&run.commit)),
+                            }
+                        }
+                        dt { "Trigger" } dd { (run.trigger) }
+                        @if !run.builder.is_empty() { dt { "Builder" } dd { (run.builder) " " span.dim { (run.system) } } }
+                        dt { "Queued" } dd { (when(run.queued_at)) }
+                        @if let Some(at) = run.started_at { dt { "Started" } dd { (when(at)) } }
+                        @if let (Some(start), Some(end)) = (run.started_at, run.finished_at) { dt { "Took" } dd { (took(end - start)) } }
+                        @if let Some([skill, agent, output]) = routine_of(&run) {
+                            dt { "Skill" } dd { (skill) }
+                            dt { "Agent" } dd { (agent) }
+                            dt { "Output" } dd {
+                                @if run.output.starts_with("https://") { a href=(run.output) { (output) " " (run.output) } }
+                                @else if run.output.is_empty() { span.dim { (output) } }
+                                @else { pre { (run.output) } }
+                            }
+                        }
+                        @if let Some(build) = run.build_id { dt { "Build" } dd { a href=(ctx.href(&format!("/builds/{build}"))) { "#" (build) } } }
+                    }
+                }
             }
         },
     ))

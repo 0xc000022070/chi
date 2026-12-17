@@ -282,6 +282,9 @@ fn error_description(error_id: i64, error: &Value) -> String {
 }
 
 fn describe(field: &str, old: &str, new: &str) -> String {
+    let shown = |value: &str| if matches!(field, "status" | "priority") { ui::status_name(value) } else { value.to_owned() };
+    let (old, new) = (&shown(old), &shown(new));
+    let field = if field == "plan" { "project" } else { &field.replace('_', " ") };
     match (field, old.is_empty(), new.is_empty()) {
         ("description", _, _) => "edited the description".to_owned(),
         ("relation", true, _) => format!("added relation {new}"),
@@ -289,7 +292,7 @@ fn describe(field: &str, old: &str, new: &str) -> String {
         ("link", _, _) => format!("linked {new}"),
         (field, true, _) => format!("set {field} to {new}"),
         (field, _, true) => format!("cleared {field} (was {old})"),
-        (field, _, _) => format!("{field}: {old} → {new}"),
+        (field, _, _) => format!("changed {field} from {old} to {new}"),
     }
 }
 
@@ -1120,7 +1123,7 @@ impl Tracker {
         Ok(if unread == 0 {
             String::new()
         } else {
-            maud::html! { a href="inbox" { "[@]" b { (unread) " unread" } } }.into_string()
+            maud::html! { a href="inbox" { (shell::app_icon("inbox")) b { (unread) " unread" } } }.into_string()
         })
     }
 }

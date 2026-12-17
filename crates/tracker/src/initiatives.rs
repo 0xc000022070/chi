@@ -7,14 +7,14 @@ use axum::{
 use maud::{Markup, html};
 use rusqlite::{Connection, OptionalExtension, Result};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, markdown, now, org_page};
+use shell::{Ctx, Failure, Role, app_icon, day, empty, markdown, now, org_page, path};
 
 use crate::{
     Tracker,
     plans::{self, Plan},
     store::{self, Problem, valid_date},
     ui::status_name,
-    work::{avatar, meter, plan_rows},
+    work::{self, avatar, meter},
 };
 
 pub const STATUSES: [&str; 3] = ["planned", "active", "completed"];
@@ -176,19 +176,19 @@ async fn load(tracker: &Tracker, org_id: i64, viewer: i64) -> Result<Loaded, Fai
         .await
 }
 
-fn fields(initiative: Option<&Initiative>, who: &crate::People, all: &[Initiative]) -> Markup {
+fn fields(initiative: Option<&Initiative>, who: &crate::People, all: &[Initiative], form: Option<&str>) -> Markup {
     let blocked = initiative.map(|n| under(all, n.id)).unwrap_or_default();
     html! {
-        label { "Parent " select name="parent" {
-            option value="" { "none" }
+        label { "Parent " select name="parent" form=[form] {
+            option value="" { "None" }
             @for other in all.iter().filter(|other| !blocked.contains(&other.id)) { option value=(other.id) selected[initiative.is_some_and(|n| n.parent == Some(other.id))] { (other.name) } }
         } }
-        label { "Status " select name="status" { @for s in STATUSES { option value=(s) selected[initiative.map_or(s == "planned", |n| n.status == s)] { (status_name(s)) } } } }
-        label { "Owner " select name="owner" {
-            option value="" { "nobody" }
+        label { "Status " select name="status" form=[form] { @for s in STATUSES { option value=(s) selected[initiative.map_or(s == "planned", |n| n.status == s)] { (status_name(s)) } } } }
+        label { "Owner " select name="owner" form=[form] {
+            option value="" { "Nobody" }
             @for person in who.0.iter().filter(|person| !person.agent) { option value=(person.email) selected[initiative.is_some_and(|n| n.owner == Some(person.id))] { (person.handle()) } }
         } }
-        label { "Target date " input type="date" name="target_date" value=(initiative.map_or("", |n| n.target_date.as_str())); }
+        label { "Target date " input type="date" name="target_date" form=[form] value=(initiative.map_or("", |n| n.target_date.as_str())); }
     }
 }
 
@@ -200,31 +200,33 @@ async fn list(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) ->
         &ctx,
         "Initiatives",
         html! {
-            header.head { h1 { "Initiatives" } }
+            header.head {
+                h1 { "Initiatives" }
+                @if can {
+                    details.display.wide {
+                        summary { "New initiative" }
+                        form method="post" action="initiatives" {
+                            label { "Name " input name="name" required placeholder="Win the enterprise"; }
+                            label { "Description " textarea name="description" rows="3" placeholder="What it is for. Markdown works" {} }
+                            (fields(None, &who, &all, None))
+                            button.primary { "Create initiative" }
+                        }
+                    }
+                }
+            }
+            @if all.is_empty() { (empty("initiatives", "No initiatives yet", "An initiative groups projects toward a company goal.")) }
             div.table data-live="issues" {
-                div.thead.initiatives { span { "Name" } span { "Projects" } span { "Owner" } span { "Target" } span { "Status" } span { "Progress" } }
-                @if all.is_empty() { p.empty { "No initiatives yet. An initiative groups projects toward a company goal, as in Linear." } }
+                @if !all.is_empty() { div.thead.initiatives { span { "Name" } span { "Projects" } span { "Owner" } span { "Target" } span { "Status" } span { "Progress" } } }
                 @for n in &all {
                     @let tree = under(&all, n.id);
                     @let mine: Vec<&Plan> = plans.iter().filter(|plan| tree.iter().any(|t| links.contains(&(*t, plan.id)))).collect();
                     a.trow.initiatives href={ "initiatives/" (n.id) } {
-                        span { @if let Some(up) = all.iter().find(|p| Some(p.id) == n.parent) { span.dim { (up.name) " › " } } strong { (n.name) } }
+                        span { strong { (n.name) } @if let Some(up) = all.iter().find(|p| Some(p.id) == n.parent) { small { "In " (up.name) } } }
                         span.dim { (mine.len()) }
                         span { (avatar(&who, n.owner)) }
-                        span.dim { (if n.target_date.is_empty() { "—" } else { &n.target_date }) }
+                        span.dim { (if n.target_date.is_empty() { "—".to_owned() } else { day(&n.target_date) }) }
                         span { (status_name(&n.status)) }
                         span { (meter(progress(&mine))) " " (progress(&mine)) "%" }
-                    }
-                }
-            }
-            @if can {
-                details.add {
-                    summary { "New initiative" }
-                    form.plan method="post" action="initiatives" {
-                        input.big name="name" required placeholder="Initiative name" aria-label="name";
-                        textarea name="description" rows="4" placeholder="What this initiative is for (Markdown)" aria-label="description" {}
-                        div.props { (fields(None, &who, &all)) }
-                        button { "Create initiative" }
                     }
                 }
             }
@@ -283,42 +285,60 @@ async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Pa
         &n.name,
         html! {
             header.head {
-                span.dim { a href="initiatives" { "Initiatives" } " › " (n.name) }
-                span { (meter(progress(&rolled))) " " (progress(&rolled)) "%" }
-            }
-            @if can {
-                form.plan.auto method="post" action={ "initiatives/" (id) } {
-                    input.big name="name" required value=(n.name) aria-label="name";
-                    textarea name="description" rows="4" placeholder="What this initiative is for (Markdown)" aria-label="description" { (n.description) }
-                    div.props { (fields(Some(n), &who, &all)) }
-                    noscript { button { "Save" } }
-                }
-            } @else {
-                div.md { (markdown(&n.description)) }
-            }
-            @if !children.is_empty() {
-                h3 { "Sub-initiatives" }
-                @for c in &children { p { a href={ "initiatives/" (c.id) } { (c.name) } " " span.dim { (status_name(&c.status)) } } }
-            }
-            h3 { "Projects" }
-            div.table {
-                div.thead { span { "Name" } span { "Health" } span { "Lead" } span { "Target" } span { "Status" } span { "Progress" } }
-                @if mine.is_empty() { p.empty { "No projects in this initiative yet." } }
-                (plan_rows(&mine, &who))
-            }
-            @if can {
-                div.actions {
-                    @if !rest.is_empty() {
-                        form.inline method="post" action={ "initiatives/" (id) "/plans" } {
-                            select name="plan" aria-label="project to add" { @for plan in &rest { option value=(plan.id) { (plan.name) } } }
-                            button { "Add project" }
+                (path("initiatives", "initiatives", "Initiatives", &n.name))
+                @if can && !rest.is_empty() {
+                    details.display {
+                        summary { "Add project" }
+                        form method="post" action={ "initiatives/" (id) "/plans" } {
+                            label { "Project " select name="plan" { @for plan in &rest { option value=(plan.id) { (plan.name) } } } }
+                            button.primary { "Add project" }
                         }
                     }
+                }
+            }
+            div.split.doc data-live="issues" {
+                div {
+                    h1 { (n.name) }
+                    @if !n.description.is_empty() { div.md { (markdown(&n.description)) } }
+                    @if can {
+                        details.edit.whole {
+                            summary data-key="e" { "Edit" }
+                            form #initiative.plan.auto method="post" action={ "initiatives/" (id) } {
+                                input.big name="name" required value=(n.name) aria-label="name";
+                                textarea name="description" rows="6" placeholder="What this initiative is for. Markdown works" aria-label="description" { (n.description) }
+                                noscript { button { "Save" } }
+                            }
+                        }
+                    }
+                }
+                aside {
+                    h3 { "Progress" }
+                    (work::progress(rolled.iter().map(|p| p.done).sum(), rolled.iter().map(|p| p.total).sum(), progress(&rolled)))
+                    h3 { "Properties" }
+                    fieldset.props disabled[!can] { (fields(Some(n), &who, &all, Some("initiative"))) }
+                }
+                div {
+                    @if !children.is_empty() {
+                        h2 { "Sub-initiatives" }
+                        @for c in &children { div.line { a.title href={ "initiatives/" (c.id) } { (c.name) } span.chip { (status_name(&c.status)) } } }
+                    }
+                    h2 { "Projects " span.dim { (mine.len()) } }
+                    @if mine.is_empty() { (empty("plans", "No projects yet", "Add a project to track it under this initiative.")) }
                     @for plan in &mine {
-                        form.inline method="post" action={ "initiatives/" (id) "/plans" } {
-                            input type="hidden" name="plan" value=(plan.id);
-                            input type="hidden" name="remove" value="true";
-                            button.link { "Remove " (plan.name) }
+                        div.line.tall {
+                            (app_icon("plans"))
+                            a.title href={ "plans/" (plan.id) } { b { (plan.name) } small { (status_name(&plan.status)) @if !plan.target_date.is_empty() { " · target " (day(&plan.target_date)) } } }
+                            (meter(plan.progress())) span.num { (plan.progress()) "%" }
+                            (avatar(&who, plan.lead))
+                            @if can {
+                                details.display {
+                                    summary aria-label={ "options for " (plan.name) } { (app_icon("more")) }
+                                    form.pop method="post" action={ "initiatives/" (id) "/plans" } {
+                                        input type="hidden" name="plan" value=(plan.id);
+                                        button name="remove" value="true" { "Remove from initiative" }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

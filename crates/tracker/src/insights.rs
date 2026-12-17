@@ -4,17 +4,17 @@ use axum::{
     response::Html,
     routing::get,
 };
-use maud::{PreEscaped, html};
+use maud::{Markup, html};
 use rusqlite::{Connection, Result, params_from_iter, types::Value};
 use serde::Deserialize;
-use shell::{Ctx, Failure, ago, markdown, now, org_page};
+use shell::{Ctx, Failure, ago, app_icon, empty, markdown, now, org_page, thousands};
 
 use crate::{
     PRIORITIES, Tracker,
     query::Compiled,
     store::ISSUE_FROM,
-    ui::{AUTOSUBMIT, status_name},
-    work::{health, meter},
+    ui::status_name,
+    work::health,
 };
 
 const WEEK: i64 = 7 * 86_400;
@@ -53,11 +53,11 @@ async fn pulse(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -
         "Pulse",
         html! {
             header.head { h1 { "Pulse" } }
-            div data-live="issues" {
-                @if posts.is_empty() { p.empty { "No project updates yet. Updates posted on any project show up here, newest first." } }
+            div.feed data-live="issues" {
+                @if posts.is_empty() { (empty("pulse", "No project updates yet", "Updates posted on any project show up here, newest first.")) }
                 @for post in &posts {
-                    div.frame {
-                        span.dim { (health(&post.health)) " " a href={ "plans/" (post.plan_id) } { (post.plan) } @if post.author.is_some() { " · @" (who.name(post.author)) } " · " (ago(post.created_at)) }
+                    article.said {
+                        header { (app_icon("plans")) a href={ "plans/" (post.plan_id) } { strong { (post.plan) } } (health(&post.health)) span.dim.end { @if post.author.is_some() { (who.name(post.author)) " · " } (ago(post.created_at)) } }
                         div.md { (markdown(&post.body)) }
                     }
                 }
@@ -136,6 +136,40 @@ pub(crate) fn label(by: &str, key: Option<String>, who: &crate::People) -> Strin
     }
 }
 
+pub(crate) fn bars(rows: &[(String, i64)]) -> Markup {
+    let top = rows.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+    html! {
+        @if rows.is_empty() { p.dim { "Nothing yet." } }
+        div.bars {
+            @for (name, n) in rows {
+                div { span { (name) } span { i style={ "width:" (n * 100 / top) "%" } {} } span.num { (thousands(*n)) } }
+            }
+        }
+    }
+}
+
+pub(crate) fn columns(weeks: &[(i64, i64)]) -> Markup {
+    let top = weeks.iter().map(|(a, b)| *a.max(b)).max().unwrap_or(0).max(1);
+    let when = |i: usize| match weeks.len() - 1 - i {
+        0 => "This week".to_owned(),
+        1 => "Last week".to_owned(),
+        n => format!("{n} weeks ago"),
+    };
+    html! {
+        figure.burnup {
+            figcaption { span { i.scope {} "Created" } span { i {} "Completed" } }
+            div.weeks {
+                span.top { (top) }
+                @for (i, (created, completed)) in weeks.iter().enumerate() {
+                    @let tip = format!("{}: {created} created, {completed} completed", when(i));
+                    span role="img" aria-label=(tip) data-tip=(tip) { i.scope style={ "height:" (created * 100 / top) "%" } {} i style={ "height:" (completed * 100 / top) "%" } {} }
+                }
+            }
+            div.axis { span { (when(0)) } span { "This week" } }
+        }
+    }
+}
+
 async fn insights(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Query(pick): Query<Slice>) -> Result<Html<String>, Failure> {
     let (org_id, now, viewer) = (ctx.org_id, now(), crate::viewer(&ctx));
     let by = BY.into_iter().find(|b| *b == pick.by).unwrap_or("status");
@@ -144,42 +178,26 @@ async fn insights(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>
     let all = Compiled { condition: "1".to_owned(), params: Vec::new(), order: None };
     let (rows, weeks) = tracker.db.call(move |conn| Ok((slice(conn, org_id, viewer, by, scope, &all)?, weeks(conn, org_id, viewer, now, &all)?))).await?;
     let rows: Vec<_> = rows.into_iter().map(|(key, n)| (label(by, key, &who), n)).collect();
-    let top = rows.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
-    let max = weeks.iter().map(|(a, b)| *a.max(b)).max().unwrap_or(0).max(1);
     Ok(org_page(
         &ctx,
         "Insights",
         html! {
             header.head { h1 { "Insights" } }
-            form.auto.toolbar method="get" action="insights" {
-                label { "Group by " select name="by" { @for b in BY { option value=(b) selected[b == by] { (b) } } } }
-                label { "Issues " select name="scope" { @for s in SCOPES { option value=(s) selected[s == scope] { (s) } } } }
-                noscript { button { "Show" } }
-            }
-            script { (PreEscaped(AUTOSUBMIT)) }
-            div data-live="issues" {
-                section {
-                    h2 { (status_name(scope)) " issues by " (by) }
-                    @if rows.is_empty() { p.dim { "Nothing yet." } }
-                    div.table {
-                        @for (name, n) in &rows {
-                            div.trow.insight { span { (name) } span.dim { (n) } span { (meter(n * 100 / top)) } }
-                        }
-                    }
-                }
-                section {
+            div.widgets data-live="issues" {
+                section.wide {
                     h2 { "Created and completed per week" }
-                    div.table {
-                        div.thead.insight { span { "Week" } span { "Created" } span { "Completed" } }
-                        @for (i, (created, completed)) in weeks.iter().enumerate() {
-                            @let ago = WEEKS - 1 - i as i64;
-                            div.trow.insight {
-                                span { @match ago { 0 => { "this week" } 1 => { "last week" } n => { (n) " weeks ago" } } }
-                                span { (meter(created * 100 / max)) " " (created) }
-                                span { (meter(completed * 100 / max)) " " (completed) }
-                            }
+                    (columns(&weeks))
+                }
+                section.wide {
+                    header {
+                        h2 { (status_name(scope)) " issues by " (by) }
+                        form.auto method="get" action="insights" {
+                            select name="scope" aria-label="issues" { @for s in SCOPES { option value=(s) selected[s == scope] { (status_name(s)) } } }
+                            select name="by" aria-label="group by" { @for b in BY { option value=(b) selected[b == by] { "By " (b) } } }
+                            noscript { button { "Show" } }
                         }
                     }
+                    (bars(&rows))
                 }
             }
         },

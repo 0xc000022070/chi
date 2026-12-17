@@ -7,7 +7,7 @@ use axum::{
 };
 use maud::{Markup, PreEscaped, html};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, ago, autolink, markdown, org_page, url_encode, utc};
+use shell::{Ctx, Failure, Role, app_icon, autolink, day, markdown, org_page, path, url_encode, utc, when};
 
 use crate::{
     Changes, INLINE, Issue, MAX_UPLOAD, PRIORITIES, People, STATUSES, Tracker, describe, query, work,
@@ -27,7 +27,6 @@ s.addEventListener('drop',async e=>{e.preventDefault();s.classList.remove('over'
 const a=prev?+prev.dataset.sort:null,b=next?+next.dataset.sort:null,sort=a!=null&&b!=null?(a+b)/2:a!=null?a+1:b!=null?b-1:0;drag.dataset.sort=sort;next?s.insertBefore(drag,next):s.append(drag);
 const r=await fetch('issues/'+drag.dataset.key+'/move',{method:'POST',body:new URLSearchParams({status:s.dataset.status,sort})});if(!r.ok)location.reload()})})"#;
 
-pub(crate) const AUTOSUBMIT: &str = "document.querySelectorAll('form.auto').forEach(f=>f.addEventListener('change',()=>f.requestSubmit()))";
 
 pub fn routes() -> Router<Tracker> {
     Router::new()
@@ -63,33 +62,6 @@ pub fn status_name(status: &str) -> String {
             let words = status.replace('_', " ");
             let mut chars = words.chars();
             chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
-        }
-    }
-}
-
-pub fn badge(status: &str) -> Markup {
-    html! { span class={ "badge " (status) } { (status_name(status)) } }
-}
-
-pub fn priority(value: i64) -> Markup {
-    let name = PRIORITIES.get(value as usize).copied().unwrap_or("none");
-    html! { span class={ "p" (value.min(2)) } { (name) } }
-}
-
-pub fn row(issue: &Issue, who: &People) -> Markup {
-    html! {
-        a.row href={ "issues/" (issue.identifier()) } {
-            strong { span.dim { (issue.identifier()) } " " (issue.title) }
-            span {
-                (badge(&issue.status)) " "
-                @if issue.priority > 0 { (priority(issue.priority)) " · " }
-                @if issue.assignee.is_some() { "@" (who.name(issue.assignee)) " · " }
-                @if !issue.milestone.is_empty() { (issue.milestone) " · " }
-                @for label in &issue.labels { "#" (label) " " }
-                @if !issue.due_date.is_empty() { "due " (issue.due_date) " · " }
-                @if issue.error_ref.is_some() { "[!] " }
-                (ago(issue.updated_at))
-            }
         }
     }
 }
@@ -187,38 +159,55 @@ async fn list(
         |query: &str, layout: &str| format!("issues?q={}&layout={layout}", url_encode(query));
     Ok(org_page(
         &ctx,
-        "issues",
+        "Issues",
         html! {
-            div.tabs data-live="issues" {
-                @for (name, query) in TABS { a href=(here(query, layout)) aria-current=[(query == q).then_some("page")] { (name) } }
-                @for view in &views { a href=(here(&view.query, &view.layout)) aria-current=[(view.query == q).then_some("page")] { (view.name) } }
-                a.end href=(here(&q, if board { "list" } else { "board" })) { (if board { "list" } else { "board" }) }
-            }
-            form.auto method="get" action="issues" {
-                input type="search" name="q" value=(q) placeholder="status:todo assignee:me label:bug crash" aria-label="Filter issues";
-                input type="hidden" name="layout" value=(layout);
-                @if !board { label.dim { "group by " select name="group" { @for g in work::GROUPS { option value=(g) selected[g == group] { (if g == "plan" { "project" } else { g }) } } } } }
-            }
-            @if let Some(problem) = problem { p.error { (problem) } } @else { p.dim { (issues.len()) " issues · " a href="issues/new" data-key="c" { "new issue" } " · " a href="views" { "views" } " · " a href=(format!("issues.csv?q={}", url_encode(&q))) download { "export csv" } } }
-            details.add {
-                summary { "save as view" }
-                form method="post" action="views" {
-                    input type="hidden" name="query" value=(q);
-                    input type="hidden" name="layout" value=(layout);
-                    label { "name " input name="name" required; }
-                    label { input type="checkbox" name="shared" value="1" checked; " visible to the whole org" }
-                    button { "save view" }
+            header.head {
+                h1 { "Issues" }
+                div.actions {
+                    details.display {
+                        summary { "Save view" }
+                        form method="post" action="views" {
+                            input type="hidden" name="query" value=(q);
+                            input type="hidden" name="layout" value=(layout);
+                            label { "Name " input name="name" required placeholder="Urgent bugs"; }
+                            label { input type="checkbox" name="shared" value="1" checked; " Visible to the whole org" }
+                            button.primary { "Save view" }
+                        }
+                    }
+                    details.display {
+                        summary aria-label="more" title="More" { (app_icon("more")) }
+                        div.pop {
+                            a.button href="views" { "Manage views" }
+                            a.button href=(format!("issues.csv?q={}", url_encode(&q))) download { "Export as CSV" }
+                        }
+                    }
+                    @if lists.can { a.button.primary href="issues/new" data-key="c" { "New issue" } }
                 }
             }
+            div.toolbar {
+                div.tabs data-live="issues" {
+                    @for (name, query) in TABS { a href=(here(query, layout)) aria-current=[(query == q).then_some("page")] { (name) } }
+                    @for view in &views { a href=(here(&view.query, &view.layout)) aria-current=[(view.query == q).then_some("page")] { (view.name) } }
+                }
+                div.links.switch { a href=(here(&q, "list")) aria-current=[(!board).then_some("page")] { "List" } a href=(here(&q, "board")) aria-current=[board.then_some("page")] { "Board" } }
+            }
+            form.auto.toolbar method="get" action="issues" {
+                input type="search" name="q" value=(q) placeholder="status:todo assignee:me label:bug crash" aria-label="Filter issues";
+                input type="hidden" name="layout" value=(layout);
+                span.dim.count { (issues.len()) @if issues.len() == 1 { " issue" } @else { " issues" } }
+                @if !board { select name="group" aria-label="group by" { @for g in work::GROUPS { option value=(g) selected[g == group] { "By " (if g == "plan" { "project" } else { g }) } } } }
+            }
+            @if let Some(problem) = problem { p.error { (problem) } }
             @if board {
                 div.board {
                     @for status in STATUSES.iter().filter(|status| !["duplicate", "triage"].contains(*status)) {
                         section data-status=(status) {
-                            h3 { (status_name(status)) " " span.dim { (issues.iter().filter(|issue| issue.status == *status).count()) } }
+                            h3 { (work::status_icon(status)) (status_name(status)) " " span.dim { (issues.iter().filter(|issue| issue.status == *status).count()) } }
                             @for issue in issues.iter().filter(|issue| issue.status == *status) {
                                 a.card href={ "issues/" (issue.identifier()) } data-key=(issue.identifier()) data-sort=(issue.sort) {
-                                    span { (work::priority_icon(issue.priority)) " " (issue.identifier()) @if issue.assignee.is_some() { " · @" (who.name(issue.assignee)) } }
-                                    (issue.title)
+                                    span { (work::status_icon(&issue.status)) (issue.identifier()) (work::avatar(&who, issue.assignee)) }
+                                    strong { (issue.title) }
+                                    span { (work::priority_icon(issue.priority)) (work::label_chips(issue)) (work::due_chip(issue)) @if let Some(estimate) = issue.estimate_label() { span.chip title="estimate" { (estimate) } } }
                                 }
                             }
                         }
@@ -249,7 +238,7 @@ struct Prefill {
 pub(crate) fn people_select(name: &str, who: &People, current: Option<i64>, key: Option<&str>) -> Markup {
     html! {
         select name=(name) data-key=[key] {
-            option value="" { "nobody" }
+            option value="" { "Nobody" }
             @for person in &who.0 {
                 option value=(person.email) selected[current == Some(person.id)] { (person.handle()) @if person.agent { " (agent)" } }
             }
@@ -317,32 +306,35 @@ async fn new_issue(
     };
     Ok(org_page(
         &ctx,
-        "new issue",
+        "New issue",
         html! {
-            @if projects.is_empty() { p.error { "Create a project first: " a href="projects" { "projects" } } }
+            header.head { (path("tracker", "issues", "Issues", "New issue")) }
+            div.narrow {
+            @if projects.is_empty() { p.error { "Create a team first: " a href="projects" { "teams" } } }
             @if !templates.is_empty() {
-                p.dim { "templates: " @for template in &templates { a href={ "issues/new?template=" (url_encode(&template.name)) "&parent=" (prefill.parent) "&project=" (url_encode(&prefill.project)) } { (template.name) } " " } }
+                div.chips { @for t in &templates { a href={ "issues/new?template=" (url_encode(&t.name)) "&parent=" (prefill.parent) "&project=" (url_encode(&prefill.project)) } aria-pressed=(t.name == prefill.template) { (t.name) } } }
             }
             form #create.plan method="post" action=(if prefill.more.is_empty() { "issues" } else { "issues?more=1" }) {
                 h1.dim { "New issue" }
                 input.big name="title" required autofocus placeholder="Issue title" aria-label="title" value=(template.map(|t| t.title.as_str()).unwrap_or(""));
                 textarea name="description" rows="6" placeholder="Add description… Markdown, @mention people, CHI-12 links issues" aria-label="description" { (template.map(|t| t.description.as_str()).unwrap_or("")) }
                 div.props {
-                label { "team " select name="project" { @for p in &projects { option value=(p.prefix) selected[p.prefix.eq_ignore_ascii_case(&project) || p.name.eq_ignore_ascii_case(&project)] { (p.prefix) " · " (p.name) } } } }
-                label { "status " select name="status" { @for (s, name) in &states { option value=(s) selected[*s == status] { (name) } } } }
-                label { "priority " (select("priority", &PRIORITIES, PRIORITIES[current_priority.min(4)], None)) }
-                label { "assignee " (people_select("assignee", &who, assignee, None)) }
-                label { "labels, comma separated " input name="labels" value=(labels.unwrap_or_default()); }
-                label { "estimate " input name="estimate" type="number" min="0" max="1000" value=(field("estimate")); }
-                label { "due " input name="due_date" type="date"; }
-                label { "parent issue " input name="parent" value=(prefill.parent) placeholder="CHI-12"; }
-                label { "project " select name="plan" { option value="" { "none" } @for plan in &plans { option value=(plan.name) selected[plan.name == prefill.plan] { (plan.name) } } } }
-                label { "cycle " select name="cycle" { option value="" { "none" } option value="current" { "current cycle" } } }
+                label { "Team " select name="project" { @for p in &projects { option value=(p.prefix) selected[p.prefix.eq_ignore_ascii_case(&project) || p.name.eq_ignore_ascii_case(&project)] { (p.prefix) " · " (p.name) } } } }
+                label { "Status " select name="status" { @for (s, name) in &states { option value=(s) selected[*s == status] { (name) } } } }
+                label { "Priority " (select("priority", &PRIORITIES, PRIORITIES[current_priority.min(4)], None)) }
+                label { "Assignee " (people_select("assignee", &who, assignee, None)) }
+                label { "Labels " input name="labels" value=(labels.unwrap_or_default()) placeholder="bug, ui"; }
+                label { "Estimate " input name="estimate" type="number" min="0" max="1000" value=(field("estimate")); }
+                label { "Due " input name="due_date" type="date"; }
+                label { "Parent issue " input name="parent" value=(prefill.parent) placeholder="CHI-12"; }
+                label { "Project " select name="plan" { option value="" { "None" } @for plan in &plans { option value=(plan.name) selected[plan.name == prefill.plan] { (plan.name) } } } }
+                label { "Cycle " select name="cycle" { option value="" { "None" } option value="current" { "Current cycle" } } }
                 }
                 p.actions {
                     label { input #more type="checkbox" checked[!prefill.more.is_empty()]; " Create more" }
                     button.primary { "Create issue" }
                 }
+            }
             }
             script { (PreEscaped(MORE)) }
         },
@@ -427,7 +419,7 @@ fn personal(conn: &rusqlite::Connection, id: i64, user: i64, detail: Detail) -> 
     })
 }
 
-fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
+fn activity(issue: &Issue, detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
     enum Item<'a> {
         Said(&'a Comment),
         Did(&'a Event),
@@ -440,30 +432,54 @@ fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
         .collect();
     items.extend(detail.history.iter().map(|e| (e.at, Item::Did(e))));
     items.sort_by_key(|(at, _)| *at);
-    let name = |id: Option<i64>| {
-        if id.is_none() {
-            "chi".to_owned()
-        } else {
-            who.name(id)
-        }
-    };
+    let name = |id: Option<i64>| if id.is_none() { "chi".to_owned() } else { who.name(id) };
     html! {
+        div.did { (work::avatar(who, issue.creator)) span { strong { (name(issue.creator)) } " created the issue " span.dim { "· " (when(issue.created_at)) } } }
         @for (_, item) in &items {
             @match item {
-                Item::Did(event) => div.frame.dim { (name(event.actor)) " " (describe(&event.field, &event.old, &event.new)) " · " (ago(event.at)) },
-                Item::Said(comment) => div.frame id={ "c" (comment.id) } {
-                    (said(comment, detail, ctx, key, &name(comment.author)))
-                    @for reply in detail.comments.iter().filter(|r| r.parent == Some(comment.id)) {
-                        div.reply id={ "c" (reply.id) } { (said(reply, detail, ctx, key, &name(reply.author))) }
+                Item::Did(event) => div.did { (work::avatar(who, event.actor)) span { strong { (name(event.actor)) } " " (describe(&event.field, &event.old, &event.new)) " " span.dim { "· " (when(event.at)) } } },
+                Item::Said(comment) => (said(comment, detail, ctx, who, key)),
+            }
+        }
+    }
+}
+
+fn said(comment: &Comment, detail: &Detail, ctx: &Ctx, who: &People, key: &str) -> Markup {
+    let base = format!("issues/{key}/comments");
+    html! {
+        article.said id={ "c" (comment.id) } {
+            header {
+                (work::avatar(who, comment.author))
+                strong { @if comment.author.is_none() { "chi" } @else { (who.name(comment.author)) } }
+                span.dim { (when(comment.created_at)) @if comment.updated_at > comment.created_at { " · edited" } }
+                @if comment.author == Some(ctx.user_id) || ctx.role == Role::Owner {
+                    details.display.end {
+                        summary aria-label="comment options" { (app_icon("more")) }
+                        div.pop {
+                            button type="button" onclick="this.closest('article').querySelector(':scope>.edit').open=true;this.closest('details').open=false" { "Edit" }
+                            form method="post" action={ (base) "/" (comment.id) } { button.danger name="delete" value="1" { "Delete" } }
+                        }
                     }
-                    @if ctx.role >= Role::Maintainer {
-                        details {
-                            summary.dim { "reply" }
-                            form method="post" action={ "issues/" (key) "/comments" } {
-                                input type="hidden" name="parent" value=(comment.id);
-                                textarea name="body" rows="3" required {}
-                                button { "reply" }
-                            }
+                }
+            }
+            div.md { (markdown(&comment.body)) }
+            details.edit {
+                summary { "Edit" }
+                form method="post" action={ (base) "/" (comment.id) } {
+                    textarea name="body" rows="5" aria-label="comment" { (comment.body) }
+                    div.actions { button type="button" onclick=(CANCEL) { "Cancel" } button.primary { "Save" } }
+                }
+            }
+            (reactions(detail, ctx, key, comment.id))
+            @if comment.parent.is_none() {
+                @for reply in detail.comments.iter().filter(|r| r.parent == Some(comment.id)) { (said(reply, detail, ctx, who, key)) }
+                @if ctx.role >= Role::Maintainer {
+                    details.respond {
+                        summary { "Reply" }
+                        form method="post" action=(base) {
+                            input type="hidden" name="parent" value=(comment.id);
+                            textarea name="body" rows="3" required aria-label="reply" {}
+                            div.actions { button.primary { "Reply" } }
                         }
                     }
                 }
@@ -472,57 +488,56 @@ fn activity(detail: &Detail, who: &People, ctx: &Ctx, key: &str) -> Markup {
     }
 }
 
-fn said(comment: &Comment, detail: &Detail, ctx: &Ctx, key: &str, author: &str) -> Markup {
+const CANCEL: &str = "this.closest('details').open=false";
+
+fn tags(issue: &Issue, detail: &Detail) -> Markup {
     html! {
-        span.dim { strong { "@" (author) } " · " (ago(comment.created_at)) @if comment.updated_at > comment.created_at { " · edited" } }
-        div.md { (markdown(&comment.body)) }
-        (reactions(detail, ctx, key, comment.id))
-        @if comment.author == Some(ctx.user_id) || ctx.role == Role::Owner {
-            details {
-                summary.dim { "edit" }
-                form method="post" action={ "issues/" (key) "/comments/" (comment.id) } {
-                    textarea name="body" rows="5" { (comment.body) }
-                    div.actions { button { "save" } button name="delete" value="1" { "delete" } }
+        div.tags {
+            @if detail.archived { span.badge { "Archived" } }
+            @if !issue.parent.is_empty() { a.chip href={ "issues/" (issue.parent) } { "Sub-issue of " (issue.parent) } }
+            @if let Some(error) = issue.error_ref { a.chip href={ "bugs/" (error) } { (app_icon("errors")) "Error " (error) } }
+            (work::label_chips(issue))
+            (work::due_chip(issue))
+        }
+    }
+}
+
+fn menu(issue: &Issue, detail: &Detail, can: bool) -> Markup {
+    let (base, key) = (format!("issues/{}", issue.identifier()), issue.identifier());
+    html! {
+        div.actions {
+            form method="post" action={ (base) "/subscribe" } {
+                @if detail.subscribed { button.ghost name="on" value="0" data-key="S" title="Stop getting updates (Shift S)" { (app_icon("bell")) span.opt { "Subscribed" } } } @else { button.ghost name="on" value="1" data-key="S" title="Get updates (Shift S)" { (app_icon("bell")) span.opt { "Subscribe" } } }
+            }
+            details.display {
+                summary aria-label="more" title="More" { (app_icon("more")) }
+                div.pop {
+                    button type="button" data-key="mod+." data-copy=(key) { "Copy ID" kbd { "Ctrl ." } }
+                    button type="button" data-key="mod+>" data-copy=(issue.branch()) { "Copy git branch" kbd { "Ctrl ⇧ ." } }
+                    button type="button" data-key="mod+<" data-copy="link" { "Copy link" kbd { "Ctrl ⇧ ," } }
+                    hr;
+                    span.dim { "Remind me" }
+                    form method="post" action={ (base) "/remind" } {
+                        button name="after" value="3600" data-key="H" { "In 1 hour" kbd { "⇧ H" } }
+                        button name="after" value="86400" { "Tomorrow" }
+                        button name="after" value="604800" { "Next week" }
+                    }
+                    @if can {
+                        hr;
+                        form.auto method="post" action={ (base) "/repeat" } {
+                            label { "Repeat " select name="repeat" {
+                                option value="" { "Never" }
+                                @for (name, _) in crate::recur::REPEATS { option value=(name) selected[name == detail.repeat.0] { (status_name(name)) } }
+                            } }
+                            @if !detail.repeat.1.is_empty() { span.dim { "Next " (day(&detail.repeat.1)) } }
+                            noscript { button { "Set" } }
+                        }
+                        hr;
+                        form method="post" action={ (base) "/archive" } {
+                            @if detail.archived { button name="on" value="0" { "Restore" } } @else { button.danger name="on" value="1" { "Archive" } }
+                        }
+                    }
                 }
-            }
-        }
-    }
-}
-
-fn crumbs(issue: &Issue, detail: &Detail, who: &People, key: &str) -> Markup {
-    html! {
-        p.dim {
-            a href={ "team/" (issue.prefix) } { (issue.project) } " › " (key)
-            @if !issue.parent.is_empty() { " · sub-issue of " (autolink(&issue.parent)) }
-            @if let Some(error) = issue.error_ref { " · from " a href={ "bugs/" (error) } { "error #" (error) } }
-            @if detail.archived { " · " strong { "archived" } }
-            " · opened " @if issue.creator.is_some() { "by @" (who.name(issue.creator)) " " } (ago(issue.created_at))
-        }
-    }
-}
-
-fn toggles(base: &str, detail: &Detail, can: bool) -> Markup {
-    html! {
-        form method="post" action={ (base) "/subscribe" } {
-            @if detail.subscribed { button name="on" value="0" data-key="S" { "unsubscribe" } } @else { button name="on" value="1" data-key="S" { "subscribe" } }
-        }
-        form method="post" action={ (base) "/remind" } {
-            "remind me "
-            button name="after" value="3600" data-key="H" { "in 1 hour" }
-            button name="after" value="86400" { "tomorrow" }
-            button name="after" value="604800" { "next week" }
-        }
-        @if can {
-            form.auto method="post" action={ (base) "/repeat" } {
-                label { "repeat " select name="repeat" {
-                    option value="" { "never" }
-                    @for (name, _) in crate::recur::REPEATS { option value=(name) selected[name == detail.repeat.0] { (name) } }
-                } }
-                @if !detail.repeat.1.is_empty() { span.dim { " next " (detail.repeat.1) } }
-                noscript { button { "set" } }
-            }
-            form method="post" action={ (base) "/archive" } {
-                @if detail.archived { button name="on" value="0" { "restore" } } @else { button name="on" value="1" { "archive" } }
             }
         }
     }
@@ -535,9 +550,11 @@ fn reactions(detail: &Detail, ctx: &Ctx, key: &str, comment: i64) -> Markup {
                 @for reaction in detail.reactions.iter().filter(|r| r.comment_id == comment) {
                     button.chip name="emoji" value=(reaction.emoji) aria-pressed=(reaction.mine) { (reaction.emoji) " " (reaction.count) }
                 }
-                details {
-                    summary.chip title="add reaction" { "+" }
-                    @for emoji in store::EMOJI { button.chip name="emoji" value=(emoji) { (emoji) } }
+                @if ctx.role >= Role::Maintainer {
+                    details {
+                        summary.chip title="add a reaction" aria-label="add a reaction" { "☺" }
+                        @for emoji in store::EMOJI { button.chip name="emoji" value=(emoji) { (emoji) } }
+                    }
                 }
             }
         }
@@ -548,93 +565,158 @@ fn properties(issue: &Issue, detail: &Detail, who: &People, can: bool, me: &str)
     let today = crate::cycles::today();
     html! {
         form.auto method="post" action={ "issues/" (issue.identifier()) } {
-            fieldset disabled[!can] style="border:0;padding:0;margin:0" {
+            fieldset disabled[!can] {
                 dl {
-                    dt { "status" } dd {
+                    div.prop { dt { "status" } dd { (work::status_icon(&issue.status))
                         select name="status" data-key="s" {
                             @for (status, name) in &detail.states { option value=(status) selected[*status == issue.status] { (name) } }
                         }
-                    }
+                    } }
                     @if let Some(due) = issue.sla_due() {
-                        dt { "SLA" } dd.sla.breached[due <= shell::now()] { @if due <= shell::now() { "breached " } "due " (shell::utc(due)[..16].replace('T', " ")) }
+                        div.prop { dt { "SLA" } dd.sla.breached[due <= shell::now()] { @if due <= shell::now() { "Breached " } (day(&utc(due))) } }
                     }
-                    dt { "priority" } dd { (select("priority", &PRIORITIES, issue.priority_name(), Some("p"))) }
-                    dt { "assignee" } dd {
+                    div.prop { dt { "priority" } dd { (work::priority_icon(issue.priority)) (select("priority", &PRIORITIES, issue.priority_name(), Some("p"))) } }
+                    div.prop { dt { "assignee" } dd { (work::avatar(who, issue.assignee))
                         (people_select("assignee", who, issue.assignee, Some("a")))
                         button type="button" hidden data-key="i" value=(me) onclick="const s=this.form.elements.assignee;s.value=this.value;s.dispatchEvent(new Event('change',{bubbles:true}))" {}
-                    }
-                    dt { "team" } dd { select name="project" data-key="mod+M" { @for p in &detail.projects { option value=(p.prefix) selected[p.id == issue.project_id] { (p.prefix) " · " (p.name) } } } }
+                    } }
+                    div.prop { dt { "team" } dd { select name="project" data-key="mod+M" { @for p in &detail.projects { option value=(p.prefix) selected[p.id == issue.project_id] { (p.prefix) " · " (p.name) } } } } }
                     @if !detail.milestones.is_empty() {
-                        dt { "milestone" } dd {
+                        div.prop { dt { "milestone" } dd {
                             select name="milestone" {
-                                option value="" { "none" }
+                                option value="" { "None" }
                                 @for m in &detail.milestones { option value=(m.name) selected[Some(m.id) == issue.milestone_id] { (m.name) } }
                             }
-                        }
+                        } }
                     }
-                    dt { "project" } dd {
+                    div.prop { dt { "project" } dd {
                         select name="plan" data-key="P" {
-                            option value="none" { "none" }
+                            option value="none" { "None" }
                             @for plan in &detail.plans { option value=(plan.name) selected[Some(plan.id) == issue.plan_id] { (plan.name) } }
                         }
-                    }
+                    } }
                     @if !detail.plan_milestones.is_empty() {
-                        dt { "project milestone" } dd {
+                        div.prop { dt { "milestone" } dd {
                             select name="plan_milestone" data-key="M" {
-                                option value="none" { "none" }
+                                option value="none" { "None" }
                                 @for m in &detail.plan_milestones { option value=(m.name) selected[m.name == issue.plan_milestone] { (m.name) } }
                             }
-                        }
+                        } }
                     }
                     @if !detail.cycles.is_empty() {
-                        dt { "cycle" } dd {
+                        div.prop { dt { "cycle" } dd {
                             select name="cycle" data-key="C" {
-                                option value="none" { "none" }
+                                option value="none" { "None" }
                                 @for cycle in detail.cycles.iter().filter(|cycle| cycle.when(&today) != "past" || Some(cycle.id) == issue.cycle_id) {
-                                    option value=(cycle.number) selected[Some(cycle.id) == issue.cycle_id] { (cycle.title()) " · " (cycle.starts_on) }
+                                    option value=(cycle.number) selected[Some(cycle.id) == issue.cycle_id] { (cycle.title()) " · " (day(&cycle.starts_on)) }
                                 }
                             }
-                        }
+                        } }
                     }
-                    dt { "labels" } dd { input name="labels" data-key="l" value=(issue.labels.join(", ")) placeholder="bug, ui"; }
-                    dt { "estimate" } dd {
+                    div.prop { dt { "labels" } dd { input name="labels" data-key="l" value=(issue.labels.join(", ")) placeholder="bug, ui"; } }
+                    div.prop { dt { "estimate" } dd {
                         @if issue.scale.is_empty() {
                             input name="estimate" data-key="E" type="number" min="0" max="1000" value=[issue.estimate];
                         } @else {
                             select name="estimate" data-key="E" {
-                                option value="" { "none" }
+                                option value="" { "None" }
                                 @for (points, label) in store::scale(&issue.scale) { option value=(points) selected[issue.estimate == Some(*points)] { (label) } }
                             }
                         }
-                    }
-                    dt { "due" } dd { input name="due_date" data-key="D" type="date" value=(issue.due_date); }
-                    dt { "parent" } dd { input name="parent" data-key="mod+P" value=(issue.parent) placeholder="CHI-12"; }
+                    } }
+                    div.prop { dt { "due" } dd { input name="due_date" data-key="D" type="date" value=(issue.due_date); } }
+                    div.prop { dt { "parent" } dd { input name="parent" data-key="mod+P" value=(issue.parent) placeholder="CHI-12"; } }
                 }
             }
-            noscript { button { "save" } }
+            noscript { button { "Save" } }
         }
     }
 }
 
 fn requests(detail: &Detail, who: &People, base: &str, can: bool) -> Markup {
     html! {
-        h2 { "Customer requests" }
+        @if !detail.requests.is_empty() { h2 { "Customer requests " span.dim { (detail.requests.len()) } } }
         @for r in &detail.requests {
-            div.frame {
-                span.dim { a href={ "customers/" (r.customer_id) } { strong { (r.customer) } } @if r.author.is_some() { " · @" (who.name(r.author)) } " · " (ago(r.created_at)) }
+            article.said {
+                header {
+                    (app_icon("customers")) a href={ "customers/" (r.customer_id) } { strong { (r.customer) } }
+                    span.dim { (when(r.created_at)) @if r.author.is_some() { " · added by " (who.name(r.author)) } }
+                    @if can { form.end method="post" action={ (base) "/requests" } { button.link name="remove" value=(r.id) { "Remove" } } }
+                }
                 @if !r.body.is_empty() { div.md { (markdown(&r.body)) } }
-                @if can { form.inline method="post" action={ (base) "/requests" } { button name="remove" value=(r.id) { "remove" } } }
             }
         }
-        @if can {
-            details.add {
-                summary { "add customer request" }
-                form method="post" action={ (base) "/requests" } {
-                    label { "customer " input name="customer" list="customers" required placeholder="Acme"; }
-                    datalist id="customers" { @for c in &detail.customers { option value=(c.name) {} } }
-                    label { "what they asked for " textarea name="body" rows="3" {} }
-                    button { "add request" }
+    }
+}
+
+fn quick(issue: &Issue, detail: &Detail, base: &str) -> Markup {
+    html! {
+        div.quick {
+            a.button.ghost href={ "issues/new?parent=" (issue.identifier()) "&project=" (issue.prefix) } { (app_icon("plus")) "Sub-issue" }
+            details.display.left {
+                summary.ghost { (app_icon("link")) "Relate" }
+                form method="post" action={ (base) "/relations" } {
+                    label { "This issue " select name="kind" { option value="blocks" { "Blocks" } option value="related" { "Is related to" } option value="duplicate" { "Is a duplicate of" } } }
+                    label { "Other issue " input name="other" placeholder="CHI-12" required; }
+                    div.actions { button name="remove" value="1" { "Remove relation" } button.primary { "Relate" } }
                 }
+            }
+            details.display.left {
+                summary.ghost { (app_icon("docs")) "Attach" }
+                div {
+                    form method="post" action={ (base) "/files" } enctype="multipart/form-data" {
+                        label { "File, up to 25 MB " input type="file" name="file" required onchange="this.form.requestSubmit()"; }
+                        noscript { button { "Upload" } }
+                    }
+                    form method="post" action={ (base) "/links" } {
+                        label { "Link " input name="url" type="url" required placeholder="https://"; }
+                        label { "Title " input name="title"; }
+                        button.primary { "Add link" }
+                    }
+                }
+            }
+            details.display.left {
+                summary.ghost { (app_icon("customers")) "Customer request" }
+                form method="post" action={ (base) "/requests" } {
+                    label { "Customer " input name="customer" list="customers" required placeholder="Acme"; }
+                    datalist id="customers" { @for c in &detail.customers { option value=(c.name) {} } }
+                    label { "What they asked for " textarea name="body" rows="3" {} }
+                    button.primary { "Add request" }
+                }
+            }
+        }
+    }
+}
+
+fn attached(detail: &Detail, who: &People) -> Markup {
+    html! {
+        @if !detail.attachments.is_empty() || !detail.links.is_empty() { h2 { "Attachments " span.dim { (detail.attachments.len() + detail.links.len()) } } }
+        div.files {
+            @for file in &detail.attachments {
+                a href=(if file.url.is_empty() { format!("files/{}", file.id) } else { file.url.clone() }) rel="noreferrer" {
+                    @if file.url.is_empty() && INLINE.contains(&file.mime.as_str()) { img src={ "files/" (file.id) } alt="" loading="lazy"; } @else { (app_icon(if file.url.is_empty() { "docs" } else { "link" })) }
+                    span { b { (file.title) } small { @if file.url.is_empty() { (file.size / 1024) " KB · " } (who.name(file.uploader)) " · " (when(file.created_at)) } }
+                }
+            }
+            @for link in &detail.links {
+                a href=(link.url) rel="noreferrer" { (app_icon("cicd")) span { b { (link.title) } small { (link.kind) " · " (when(link.at)) } } span class={ "badge " (link.state) } { (link.state) } }
+            }
+        }
+    }
+}
+
+fn related(issue: &Issue, detail: &Detail, who: &People) -> Markup {
+    let done = detail.children.iter().filter(|child| child.completed_at.is_some()).count() as i64;
+    let total = detail.children.len() as i64;
+    html! {
+        @if total > 0 {
+            div.head { h2 { "Sub-issues " span.dim { (done) "/" (total) } } (work::meter(done * 100 / total)) }
+            @for child in &detail.children { (work::line(child, who, false)) }
+        }
+        @if !detail.relations.is_empty() { h2 { "Relations" } }
+        @for relation in &detail.relations {
+            a.line href={ "issues/" (relation.other) } title={ (issue.identifier()) " " (relation.label) " " (relation.other) } {
+                span.chip { (relation.label) } (work::status_icon(&relation.status)) span.id { (relation.other) } span.title { (relation.title) }
             }
         }
     }
@@ -676,97 +758,44 @@ async fn issue(
         &ctx,
         &format!("{key} {}", issue.title),
         html! {
-            div data-live="issues" {
-                (crumbs(&issue, &detail, &who, &key))
-                h1 { (issue.title) }
-                (suggestions(&hint, &issue, &who, &base, can))
-                div.split {
-                    div {
-                        @if issue.description.is_empty() { p.dim { "No description." } } @else { div.md { (markdown(&issue.description)) } }
-                        @if can {
-                            details {
-                                summary.dim data-key="e" { "edit title and description" }
-                                button type="button" hidden data-key="r" onclick="const d=this.parentElement;d.open=true;d.querySelector('[name=title]').select()" {}
-                                form method="post" action=(base) {
-                                    label { "title " input name="title" value=(issue.title) required; }
-                                    label { "description " textarea name="description" rows="14" { (issue.description) } }
-                                    button { "save" }
-                                }
-                            }
-                        }
-
-                        h2 { "Sub-issues" }
-                        @for child in &detail.children { (row(child, &who)) }
-                        @if can { p { a href={ "issues/new?parent=" (key) "&project=" (issue.prefix) } { "add a sub-issue" } } }
-
-                        h2 { "Relations" }
-                        @for relation in &detail.relations {
-                            div.frame {
-                                span.dim { (relation.label) " " } (autolink(&relation.other)) " " (relation.title) " " (badge(&relation.status))
-                            }
-                        }
-                        @if can {
-                            form.inline method="post" action={ (base) "/relations" } {
-                                select name="kind" { option value="blocks" { "blocks" } option value="related" { "related to" } option value="duplicate" { "duplicate of" } }
-                                " " input name="other" placeholder="CHI-12" required size="10";
-                                " " button { "relate" } " " button name="remove" value="1" { "unrelate" }
-                            }
-                        }
-
-                        (requests(&detail, &who, &base, can))
-
-                        h2 { "Attachments" }
-                        @for file in &detail.attachments {
-                            div.frame {
-                                @if file.url.is_empty() {
-                                    a href={ "files/" (file.id) } { (file.title) } span.dim { " " (file.size / 1024) " KB" }
-                                    @if INLINE.contains(&file.mime.as_str()) { div { img src={ "files/" (file.id) } alt=(file.title) style="max-width:100%;max-height:320px;border-radius:6px"; } }
-                                } @else {
-                                    a href=(file.url) rel="noreferrer" { (file.title) }
-                                }
-                                span.dim { " · @" (who.name(file.uploader)) " " (ago(file.created_at)) }
-                            }
-                        }
-                        @for link in &detail.links {
-                            div.frame {
-                                span.dim { (link.kind) " " } a href=(link.url) rel="noreferrer" { (link.title) } " " span class={ "badge " (link.state) } { (link.state) } span.dim { " " (ago(link.at)) }
-                            }
-                        }
-                        @if can {
-                            details.add {
-                                summary { "attach" }
-                                form method="post" action={ (base) "/files" } enctype="multipart/form-data" {
-                                    label { "file, up to 25 MB " input type="file" name="file" required; }
-                                    button { "upload" }
-                                }
-                                form method="post" action={ (base) "/links" } {
-                                    label { "link " input name="url" type="url" required placeholder="https://"; }
-                                    label { "title " input name="title"; }
-                                    button { "add link" }
-                                }
-                            }
-                        }
-
-                        h2 { "Activity" }
-                        (activity(&detail, &who, &ctx, &key))
-                        @if can {
-                            form method="post" action={ (base) "/comments" } {
-                                label { "comment (mention @claude or @codex to ask an agent) " textarea name="body" rows="5" required {} }
-                                button.primary { "comment" }
+            header.head { (path("tracker", &format!("team/{}", issue.prefix), &issue.project, &key)) (menu(&issue, &detail, can)) }
+            div.split.doc data-live="issues" {
+                div {
+                    h1 { (issue.title) }
+                    (tags(&issue, &detail))
+                    (suggestions(&hint, &issue, &who, &base, can))
+                    @if !issue.description.is_empty() { div.md { (markdown(&issue.description)) } }
+                    @if can {
+                        button type="button" hidden data-key="r" onclick="const d=this.nextElementSibling;d.open=true;d.querySelector('[name=title]').select()" {}
+                        details.edit.whole {
+                            summary data-key="e" { @if issue.description.is_empty() { "Add a description" } @else { "Edit" } }
+                            form.plan method="post" action=(base) {
+                                input.big name="title" value=(issue.title) required aria-label="title";
+                                textarea name="description" rows="10" placeholder="Add a description. Markdown, @mention people, CHI-12 links issues" aria-label="description" { (issue.description) }
+                                div.actions { button type="button" onclick=(CANCEL) { "Cancel" } button.primary { "Save" } }
                             }
                         }
                     }
-                    aside {
-                        (properties(&issue, &detail, &who, can, &ctx.email))
-                        (toggles(&base, &detail, can))
-                        button type="button" data-key="mod+." value=(key) onclick="navigator.clipboard.writeText(this.value).then(()=>this.textContent='copied')" { "copy ID" }
-                        button type="button" data-key="mod+>" value=(issue.branch()) onclick="navigator.clipboard.writeText(this.value).then(()=>this.textContent='copied')" { "copy git branch" }
-                        button type="button" data-key="mod+<" onclick="navigator.clipboard.writeText(location.origin+location.pathname).then(()=>this.textContent='copied')" { "copy link" }
-                        p.dim { "updated " (ago(issue.updated_at)) @if let Some(at) = issue.completed_at { br; "closed " (ago(at)) } }
+                }
+                aside {
+                    (properties(&issue, &detail, &who, can, &ctx.email))
+                    p.dim.facts { "Updated " (when(issue.updated_at)) @if let Some(at) = issue.completed_at { br; "Closed " (when(at)) } }
+                }
+                div {
+                    @if can { (quick(&issue, &detail, &base)) }
+                    (related(&issue, &detail, &who))
+                    (requests(&detail, &who, &base, can))
+                    (attached(&detail, &who))
+                    h2 { "Activity" }
+                    (activity(&issue, &detail, &who, &ctx, &key))
+                    @if can {
+                        form.composer method="post" action={ (base) "/comments" } {
+                            textarea name="body" rows="3" required placeholder="Leave a comment. Mention @claude or @codex to ask an agent" aria-label="comment" {}
+                            div.actions { span.dim { "Markdown works" } button.primary { "Comment" } }
+                        }
                     }
                 }
             }
-            script { (PreEscaped(AUTOSUBMIT)) }
         },
     )
     .into_response())
@@ -784,26 +813,27 @@ fn suggestions(hint: &crate::triage::Hint, issue: &Issue, who: &People, base: &s
     let labels: Vec<&str> = issue.labels.iter().chain(&hint.labels).map(String::as_str).collect();
     html! {
         @if !hint.similar.is_empty() {
-            div.frame {
-                strong { "Triage suggestions" }
-                p.dim { "Similar issues, possible duplicates" }
+            article.said {
+                header { strong { "Triage suggestions" } span.dim { "Similar issues, possible duplicates" } }
                 @for similar in &hint.similar {
-                    div {
-                        (autolink(&similar.identifier())) " " (similar.title) " " (badge(&similar.status))
+                    div.similar {
+                        (work::status_icon(&similar.status)) (autolink(&similar.identifier())) span { (similar.title) }
                         @if can {
-                            " " form.inline method="post" action={ (base) "/relations" } {
+                            form.end method="post" action={ (base) "/relations" } {
                                 input type="hidden" name="kind" value="duplicate";
                                 input type="hidden" name="other" value=(similar.identifier());
-                                button { "mark duplicate" }
+                                button.link { "Mark duplicate" }
                             }
                         }
                     }
                 }
                 @if can && (who.get(hint.assignee).is_some() || !hint.labels.is_empty()) {
-                    form.inline method="post" action=(base) {
-                        @if let Some(person) = who.get(hint.assignee) { input type="hidden" name="assignee" value=(person.email); "assign @" (who.name(hint.assignee)) " " }
-                        @if !hint.labels.is_empty() { input type="hidden" name="labels" value=(labels.join(", ")); "add labels " (hint.labels.join(", ")) " " }
-                        button { "apply suggestion" }
+                    form.similar method="post" action=(base) {
+                        span {
+                            @if let Some(person) = who.get(hint.assignee) { input type="hidden" name="assignee" value=(person.email); "Assign to " strong { (who.name(hint.assignee)) } " " }
+                            @if !hint.labels.is_empty() { input type="hidden" name="labels" value=(labels.join(", ")); "Add labels " strong { (hint.labels.join(", ")) } }
+                        }
+                        button.end { "Apply" }
                     }
                 }
             }

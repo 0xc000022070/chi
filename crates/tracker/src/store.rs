@@ -9,7 +9,7 @@ pub const ISSUE_FROM: &str = "FROM issues i JOIN projects p ON p.id = i.project_
 const ISSUE_COLUMNS: &str = "i.id, i.project_id, p.prefix, i.number, i.title, i.description, i.status, i.priority, i.estimate, i.assignee,
      i.creator, i.parent_id, i.milestone_id, i.due_date, i.error_ref, i.sort, i.created_at, i.updated_at, i.completed_at, p.name,
      coalesce(m.name, ''), coalesce(pp.prefix || '-' || pi.number, ''),
-     coalesce((SELECT group_concat(l.name, ',') FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = i.id), ''),
+     coalesce((SELECT group_concat(l.name || char(31) || l.color, ',') FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = i.id), ''),
      i.plan_id, i.cycle_id, coalesce(pl.name, ''), cy.number,
      coalesce((SELECT name FROM plan_milestones WHERE id = i.plan_milestone_id), ''), p.sla, p.estimates,
      coalesce((SELECT name FROM team_states WHERE project_id = i.project_id AND status = i.status), '')";
@@ -39,6 +39,7 @@ pub struct Issue {
     pub milestone: String,
     pub parent: String,
     pub labels: Vec<String>,
+    pub colors: Vec<String>,
     pub plan_id: Option<i64>,
     pub cycle_id: Option<i64>,
     pub plan: String,
@@ -152,6 +153,7 @@ fn issue_row(row: &rusqlite::Row) -> Result<Issue> {
         f64,
     )>::try_from(row)?;
     let (plan_id, cycle_id, plan, cycle, plan_milestone, sla, scale, state) = placed(row)?;
+    let (labels, colors) = label_list(&row.get::<_, String>(22)?);
     Ok(Issue {
         id,
         project_id,
@@ -175,7 +177,8 @@ fn issue_row(row: &rusqlite::Row) -> Result<Issue> {
         project: row.get(19)?,
         milestone: row.get(20)?,
         parent: row.get(21)?,
-        labels: label_list(row.get(22)?),
+        labels,
+        colors,
         plan_id,
         cycle_id,
         plan,
@@ -193,14 +196,14 @@ fn placed(row: &rusqlite::Row) -> Result<Placed> {
     Ok((row.get(23)?, row.get(24)?, row.get(25)?, row.get(26)?, row.get(27)?, row.get(28)?, row.get(29)?, row.get(30)?))
 }
 
-fn label_list(labels: String) -> Vec<String> {
-    let mut labels: Vec<String> = labels
+fn label_list(labels: &str) -> (Vec<String>, Vec<String>) {
+    let mut labels: Vec<(String, String)> = labels
         .split(',')
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
+        .filter_map(|label| label.split_once('\u{1f}'))
+        .map(|(name, color)| (name.to_owned(), color.to_owned()))
         .collect();
-    labels.sort_by_key(|label| label.to_lowercase());
-    labels
+    labels.sort_by_key(|(name, _)| name.to_lowercase());
+    labels.into_iter().unzip()
 }
 
 pub const EVERYONE: i64 = 0;

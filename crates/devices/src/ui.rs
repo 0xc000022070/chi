@@ -4,11 +4,11 @@ use axum::{
     response::{Html, Redirect},
     routing::{get, post},
 };
-use maud::html;
+use maud::{Markup, html};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shell::{Ctx, Failure, Role, ago, now, org_page, utc};
+use shell::{Ctx, Failure, Role, ago, app_icon, empty, now, org_page, utc, when};
 
 use crate::{Devices, fresh, tracked};
 
@@ -236,6 +236,68 @@ impl Devices {
     }
 }
 
+fn app_row(app: &App, devices: &[Device], maintainer: bool) -> Markup {
+    html! {
+        div.item {
+            span.title {
+                strong { (app.app_id) }
+                small {
+                    (app.platform) " · " (app.env) " · "
+                    @match (&app.build_id, &app.version) {
+                        (Some(build), Some(version)) => { "newest build #" (build) " " (version) }
+                        _ => { "no good build yet" }
+                    }
+                    @if !app.behind.is_empty() { " · behind on " (app.behind.join(", ")) }
+                }
+            }
+            @if !app.behind.is_empty() { span.badge.warning { "Behind" } }
+            @if let (true, Some(build)) = (maintainer, app.build_id) {
+                details.display {
+                    summary { "Install" }
+                    form method="post" action={ (BASE) "/install" } {
+                        input type="hidden" name="app" value=(app.app_id);
+                        input type="hidden" name="build" value=(build);
+                        label {
+                            "Device"
+                            select name="device" required {
+                                @for device in devices.iter().filter(|device| device.online && device.platform == app.platform) {
+                                    option value=(device.id) { (device.label) @if !device.held.is_empty() { " (held)" } }
+                                }
+                            }
+                        }
+                        button.primary { "Install build #" (build) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn device_row(device: &Device) -> Markup {
+    html! {
+        div.item {
+            span class={ "dot " @if device.online { "ok" } } {}
+            span.title {
+                strong { (device.label) }
+                small { (device.platform) " " (device.kind) " on " (device.host) @if !device.held.is_empty() { " · held by " (device.held) } }
+                @for install in &device.apps {
+                    small {
+                        (install.app_id) " " (install.version_name)
+                        @if let Some(code) = &install.version_code { " (" (code) ")" }
+                        @if let Some(build) = install.build_id { " · build #" (build) }
+                        " · "
+                        @if install.fresh { (install.source) } @else { span title=(utc(install.seen_at)) { "last known " (ago(install.seen_at)) } }
+                    }
+                }
+            }
+            span.dim {
+                (device.reach)
+                @if !device.online { " · " @match device.seen_at { Some(at) => { "seen " (ago(at)) }, None => { "never seen" } } }
+            }
+        }
+    }
+}
+
 async fn page(
     State(devices): State<Devices>,
     Extension(ctx): Extension<Ctx>,
@@ -250,78 +312,52 @@ async fn page(
     };
     Ok(org_page(
         &ctx,
-        "devices",
+        "Devices",
         html! {
-            div data-live="devices" {
-                p.dim {
-                    @match view.polled_at { Some(at) => { "polled " (ago(at)) }, None => { "not polled yet" } }
-                    " · every " (view.poll_seconds / 60) " min · "
-                    a href={ (BASE) "/json" } { "json" }
+            header.head {
+                h1 { "Devices" }
+                @if maintainer { form method="post" action={ (BASE) "/refresh" } { button.ghost { "Refresh" } } }
+                details.display {
+                    summary aria-label="options" { (app_icon("more")) }
+                    div.pop { a.button href={ (BASE) "/json" } { "View as JSON" } }
                 }
+            }
+            div.panels data-live="devices" {
                 @if !view.poll_error.is_empty() { p.error { (view.poll_error) } }
-                @if maintainer {
-                    form.inline method="post" action={ (BASE) "/refresh" } { button { "refresh now" } }
-                }
-                h2 { "Apps" }
-                @if view.apps.is_empty() { p.dim { "No pipeline declares a development or staging app." } }
-                @for app in &view.apps {
-                    div.row {
-                        strong { (app.app_id) " " span.dim { (app.platform) " · " (app.env) } }
-                        span {
-                            @match (&app.build_id, &app.version) {
-                                (Some(build), Some(version)) => { "newest build #" (build) " " (version) }
-                                _ => { span.dim { "no good build yet" } }
-                            }
-                            @if !app.behind.is_empty() { " · " span.badge.warning { "behind" } " " (app.behind.join(", ")) }
+                section {
+                    header { div {
+                        h2 { "Devices" }
+                        p.dim {
+                            @match view.polled_at { Some(at) => { "Checked " (ago(at)) }, None => { "Not checked yet" } }
+                            ", every " (view.poll_seconds / 60) " minutes."
                         }
-                        @if let (true, Some(build)) = (maintainer, app.build_id) {
-                            form.inline method="post" action={ (BASE) "/install" } {
-                                input type="hidden" name="app" value=(app.app_id);
-                                input type="hidden" name="build" value=(build);
-                                select name="device" aria-label="device" {
-                                    @for device in view.devices.iter().filter(|device| device.online && device.platform == app.platform) {
-                                        option value=(device.id) { (device.label) @if !device.held.is_empty() { " (held)" } }
-                                    }
-                                }
-                                button { "install #" (build) }
-                            }
-                        }
+                    } }
+                    @if view.devices.is_empty() { (empty("devices", "No devices yet", "Phones, emulators and simulators the phone CLI can reach show up here.")) } @else {
+                        div.box { @for device in &view.devices { (device_row(device)) } }
                     }
                 }
-                h2 { "Devices" }
-                @if view.devices.is_empty() { p.dim { "phone has listed no devices." } }
-                @for device in &view.devices {
-                    div.row {
-                        strong { (device.label) " " span.dim { (device.platform) " " (device.kind) " on " (device.host) } }
-                        span {
-                            span class={ "badge " (if device.online { "ok" } else { "finished" }) } { (device.reach) }
-                            @if !device.online {
-                                " " span.dim { @match device.seen_at { Some(at) => { "last seen " (ago(at)) }, None => { "never seen running" } } }
-                            }
-                            @if !device.held.is_empty() { " · " span.badge.running { "held" } " " (device.held) }
-                        }
-                        @for install in &device.apps {
-                            span {
-                                (install.app_id) " " (install.version_name)
-                                @if let Some(code) = &install.version_code { " (" (code) ")" }
-                                @if let Some(build) = install.build_id { " · build #" (build) }
-                                " · " span.dim {
-                                    @if install.fresh { (install.source) } @else { "last known " (ago(install.seen_at)) " (" (utc(install.seen_at)) ")" }
-                                }
-                            }
-                        }
+                section {
+                    header { div { h2 { "Apps" } p.dim { "Development and staging apps your pipelines build." } } }
+                    div.box {
+                        @if view.apps.is_empty() { p.item.dim { "No pipeline declares a development or staging app." } }
+                        @for app in &view.apps { (app_row(app, &view.devices, maintainer)) }
                     }
                 }
-                h2 { "Installs" }
-                @if view.attempts.is_empty() { p.dim { "No installs yet." } }
-                @for attempt in &view.attempts {
-                    div.row {
-                        strong { span.dim { "#" (attempt.id) } " " (attempt.app_id) " build #" (attempt.build_id) " to " (label(&attempt.device_id)) }
-                        span {
-                            span class={ "badge " (match attempt.status.as_str() { "installed" => "ok", "skipped" => "warning", status => status }) } { (attempt.status) }
-                            " " (attempt.requester) " · " (ago(attempt.finished_at.unwrap_or(attempt.started_at)))
+                section {
+                    header { div { h2 { "Installs" } p.dim { "The last 20 builds sent to a device." } } }
+                    div.box {
+                        @if view.attempts.is_empty() { p.item.dim { "Nothing installed yet." } }
+                        @for attempt in &view.attempts {
+                            div.item {
+                                span class={ "dot " (match attempt.status.as_str() { "installed" => "ok", "skipped" => "warning", status => status }) } {}
+                                span.title {
+                                    strong { (attempt.app_id) " build #" (attempt.build_id) " to " (label(&attempt.device_id)) }
+                                    small { (attempt.status) " · " (attempt.requester) }
+                                    @if !attempt.message.is_empty() { pre { (attempt.message) } }
+                                }
+                                span.dim { (when(attempt.finished_at.unwrap_or(attempt.started_at))) }
+                            }
                         }
-                        @if !attempt.message.is_empty() { pre { (attempt.message) } }
                     }
                 }
             }

@@ -7,12 +7,12 @@ use axum::{
 use maud::html;
 use rusqlite::{Connection, OptionalExtension, Result};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, ago, autolink, now, org_page};
+use shell::{Ctx, Failure, Role, ago, app_icon, day, empty, now, org_page, path};
 
 use crate::{
     Tracker,
     store::{self, Problem},
-    ui::badge,
+    work::{line, meter, progress},
 };
 
 pub struct Release {
@@ -116,9 +116,9 @@ pub struct Act {
 
 fn state(release: &Release) -> String {
     match (release.released_at, release.target.as_str()) {
-        (Some(at), _) => format!("released {}", ago(at)),
-        (None, "") => "planned".to_owned(),
-        (None, target) => format!("planned for {target}"),
+        (Some(at), _) => format!("Released {}", ago(at)),
+        (None, "") => "Planned".to_owned(),
+        (None, target) => format!("Planned for {}", day(target)),
     }
 }
 
@@ -129,27 +129,27 @@ async fn list(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) ->
         &ctx,
         "Releases",
         html! {
-            header.head { h1 { "Releases" } }
-            div.table data-live="issues" {
-                div.thead.customers { span { "Name" } span { "Status" } span { "Progress" } span { "Issues" } span { "Done" } }
-                @if all.is_empty() { p.empty { "No releases yet. Group the issues that ship together into a release." } }
-                @for r in &all {
-                    a.trow.customers href={ "releases/" (r.id) } {
-                        span { strong { (r.name) } }
-                        span.dim { (state(r)) }
-                        span.dim { @if r.issues > 0 { (r.done * 100 / r.issues) "%" } }
-                        span.dim { (r.issues) }
-                        span.dim { (r.done) }
+            header.head {
+                h1 { "Releases" }
+                @if ctx.role >= Role::Maintainer {
+                    details.display {
+                        summary { "New release" }
+                        form method="post" action="releases" {
+                            label { "Name " input name="name" required placeholder="v1.4.0"; }
+                            label { "Target date " input name="target" type="date"; }
+                            button.primary { "Create release" }
+                        }
                     }
                 }
             }
-            @if ctx.role >= Role::Maintainer {
-                details.add {
-                    summary { "New release" }
-                    form.inline method="post" action="releases" {
-                        input name="name" required placeholder="v1.4.0" aria-label="name";
-                        " " input name="target" type="date" aria-label="target date";
-                        " " button { "Create release" }
+            div data-live="issues" {
+                @if all.is_empty() { (empty("releases", "No releases yet", "Group the issues that ship together into a release.")) }
+                @for r in &all {
+                    @let percent = r.done * 100 / r.issues.max(1);
+                    a.line.tall href={ "releases/" (r.id) } {
+                        (app_icon("releases"))
+                        span.title { b { (r.name) } small { (state(r)) " · " (r.done) " of " (r.issues) " issues done" } }
+                        (meter(percent)) span.num { (percent) "%" }
                     }
                 }
             }
@@ -177,39 +177,58 @@ async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Pa
         })
         .await?;
     let release = release.ok_or_else(Failure::not_found)?;
+    let who = tracker.people(org_id).await?;
     let edit = ctx.role >= Role::Maintainer;
+    let url = format!("releases/{id}");
     Ok(org_page(
         &ctx,
         &release.name,
         html! {
-            p.dim { a href="releases" { "Releases" } " › " (release.name) }
-            h1 { (release.name) }
-            p.dim { (state(&release)) " · " (release.done) " of " (release.issues) " issues done" }
-            @if edit {
-                form.inline method="post" action={ "releases/" (release.id) } {
-                    input name="add" required placeholder="ENG-12" aria-label="issue key";
-                    " " button { "Add issue" }
-                }
-                form.inline method="post" action={ "releases/" (release.id) } {
-                    input name="name" required value=(release.name) aria-label="release name";
-                    " " button { "Rename" }
-                }
-                form.inline method="post" action={ "releases/" (release.id) } {
-                    button name="delete" value="1" { "Delete release" }
-                }
-                form.inline method="post" action={ "releases/" (release.id) } {
-                    @if release.released_at.is_some() { button name="ship" value="planned" { "Reopen release" } }
-                    @else { button name="ship" value="released" { "Mark released" } }
+            header.head {
+                (path("releases", "releases", "Releases", &release.name))
+                @if edit {
+                    details.display {
+                        summary { "Add issue" }
+                        form method="post" action=(url) { label { "Issue " input name="add" required placeholder="ENG-12"; } button.primary { "Add issue" } }
+                    }
+                    form method="post" action=(url) {
+                        @if release.released_at.is_some() { button name="ship" value="planned" { "Reopen" } } @else { button.primary name="ship" value="released" { "Mark released" } }
+                    }
+                    details.display {
+                        summary aria-label="release options" { (app_icon("more")) }
+                        div.pop {
+                            button type="button" onclick="document.querySelector('details.edit').open=true;this.closest('details').open=false" { "Rename" }
+                            form method="post" action=(url) { button.danger name="delete" value="1" { "Delete release" } }
+                        }
+                    }
                 }
             }
-            div data-live="issues" {
-                @if issues.is_empty() { p.empty { "No issues in this release yet." } }
-                @for issue in &issues {
-                    div.frame {
-                        span { (autolink(&issue.identifier())) " " (issue.title) " " (badge(&issue.status)) }
-                        @if edit {
-                            form.inline method="post" action={ "releases/" (release.id) } {
-                                button.link name="remove" value=(issue.id) { "remove" }
+            div.split.doc data-live="issues" {
+                div {
+                    h1 { (release.name) }
+                    @if edit {
+                        details.edit.whole {
+                            summary hidden { "Rename" }
+                            form.plan.auto method="post" action=(url) { input.big name="name" required value=(release.name) aria-label="release name"; noscript { button { "Save" } } }
+                        }
+                    }
+                }
+                aside {
+                    h3 { "Progress" }
+                    (progress(release.done, release.issues, release.done * 100 / release.issues.max(1)))
+                    div.facts { (state(&release)) }
+                }
+                div {
+                    h2 { "Issues " span.dim { (issues.len()) } }
+                    @if issues.is_empty() { (empty("releases", "No issues in this release yet", "Add the issues that ship with it.")) }
+                    @for issue in &issues {
+                        div.triage {
+                            (line(issue, &who, false))
+                            @if edit {
+                                details.display {
+                                    summary aria-label={ "options for " (issue.identifier()) } { (app_icon("more")) }
+                                    form.pop method="post" action=(url) { button name="remove" value=(issue.id) { "Remove from release" } }
+                                }
                             }
                         }
                     }

@@ -12,7 +12,7 @@ use axum::{
 };
 use maud::html;
 use serde_json::{Value, json};
-use shell::{Check, Ctx, Failure, Role, ago, now, org_page};
+use shell::{Check, Ctx, Failure, Role, ago, app_icon, now, org_page};
 
 use crate::Apps;
 
@@ -192,30 +192,44 @@ pub async fn page(
     let (report, running) = current(&apps, &ctx)?;
     Ok(org_page(
         &ctx,
-        "setup",
+        "Setup",
         html! {
-            div data-live="setup" {
-                h1 { "setup" }
-                p.dim {
-                    @match &report { Some(report) => { "checked " (ago(report.at)) }, None => { "checking" } }
-                    @if running { " · running the checks" }
-                    " · " a href="setup/json" { "json" }
+            header.head {
+                h1 { "Setup" }
+                form method="post" action="setup/run" { button.ghost disabled[running] { (if running { "Checking…" } else { "Run again" }) } }
+                details.display {
+                    summary aria-label="options" { (app_icon("more")) }
+                    div.pop { a.button href="setup/json" { "View as JSON" } }
                 }
-                form.inline method="post" action="setup/run" { button disabled[running] { "run again" } }
-                @if let Some(report) = &report {
-                    @for (group, checks) in grouped(&report.checks) {
-                        h2 { (group) }
-                        @for check in checks {
-                            div.row {
-                                strong {
-                                    span class={ "badge " (match check.status { "pass" => "ok", "fail" => "failed", _ => "" }) } { (check.status) }
-                                    " " (check.name)
+            }
+            div.panels data-live="setup" {
+                @match &report {
+                    None => p.dim { "Checking this machine. Results show up here on their own." },
+                    Some(report) => {
+                        @let failed = report.checks.iter().filter(|check| check.status == "fail").count();
+                        p.dim {
+                            (match failed { 0 => "Everything works".to_owned(), 1 => "1 check needs attention".to_owned(), n => format!("{n} checks need attention") })
+                            " · checked " (ago(report.at))
+                        }
+                        @for (group, checks) in grouped(&report.checks) {
+                            section {
+                                h2 { (group) }
+                                div.box {
+                                    @for check in checks {
+                                        div.item {
+                                            span class={ "dot " (match check.status { "pass" => "ok", "fail" => "failed", _ => "" }) } title=(check.status) {}
+                                            span.title {
+                                                strong { (check.name) }
+                                                small { (check.reason) }
+                                                @if !check.fix.is_empty() { small { "Fix: " (check.fix) } }
+                                            }
+                                            @if check.status == "fail" { span.badge.failed { "Failed" } }
+                                        }
+                                    }
                                 }
-                                span { (check.reason) }
-                                @if !check.fix.is_empty() { span.dim { "fix: " (check.fix) } }
                             }
                         }
-                    }
+                    },
                 }
             }
         },

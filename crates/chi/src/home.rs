@@ -9,20 +9,20 @@ use axum::{
 };
 use maud::{Markup, PreEscaped, html};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Item, ago, find, org_page, url_encode, utc};
+use shell::{Ctx, Failure, Item, app_icon, day, empty, find, now, org_page, url_encode, utc, when};
 
 use crate::Apps;
 
 const LIMIT: i64 = 50;
 const TILES: [(&str, &str, bool, &str); 8] = [
-    ("my open issues", "in:issues assignee:me is:open", false, "tracker"),
-    ("unread", "in:inbox is:unread", false, "tracker"),
-    ("open", "in:errors is:open -is:dev", true, "errors"),
-    ("seen today", "in:errors is:open -is:dev since:24h", false, "errors"),
-    ("failed this week", "in:builds is:failed since:7d", true, "cicd"),
-    ("running", "in:builds is:running", false, "cicd"),
-    ("running", "in:agents is:running", false, "agents"),
-    ("failed this week", "in:agents is:failed since:7d", true, "agents"),
+    ("My open issues", "in:issues assignee:me is:open", false, "tracker"),
+    ("Unread", "in:inbox is:unread", false, "tracker"),
+    ("Open", "in:errors is:open -is:dev", true, "errors"),
+    ("Seen today", "in:errors is:open -is:dev since:24h", false, "errors"),
+    ("Failed this week", "in:builds is:failed since:7d", true, "cicd"),
+    ("Running", "in:builds is:running", false, "cicd"),
+    ("Running", "in:agents is:running", false, "agents"),
+    ("Failed this week", "in:agents is:failed since:7d", true, "agents"),
 ];
 const CHIPS: [&str; 10] = [
     "is:open",
@@ -36,10 +36,10 @@ const CHIPS: [&str; 10] = [
     "in:agents",
     "in:inbox",
 ];
-const FEEDS: [&str; 4] = ["work", "errors", "builds", "agents"];
+const FEEDS: [(&str, &str); 4] = [("work", "Tracker"), ("errors", "Errors"), ("builds", "CI/CD"), ("agents", "Agents")];
 const RECENT: &str = "const K='chi-searches '+document.baseURI,q=(new URLSearchParams(location.search).get('q')||'').trim(),r=JSON.parse(localStorage.getItem(K)||'[]').filter(x=>x!==q);
 if(q)localStorage.setItem(K,JSON.stringify([q,...r].slice(0,8)));
-else if(r.length){const box=document.getElementById('recent'),h=document.createElement('h2');h.textContent='recent';box.append(h);for(const x of r){const a=document.createElement('a');a.className='row';a.href='search?q='+encodeURIComponent(x);a.textContent=x;box.append(a)}}";
+else if(r.length){const box=document.getElementById('recent'),h=document.createElement('h2');h.textContent='Recent searches';box.append(h);for(const x of r){const a=document.createElement('a');a.className='line';a.href='search?q='+encodeURIComponent(x);const t=document.createElement('span');t.className='title';t.textContent=x;a.append(t);box.append(a)}}";
 
 pub fn routes() -> Router<Apps> {
     Router::new()
@@ -149,14 +149,26 @@ fn search_href(query: &str, tab: &str) -> String {
     }
 }
 
+fn icon(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "error" => ("errors", "errors"),
+        "build" => ("cicd", "cicd"),
+        "agent" => ("agents", "agents"),
+        "doc" => ("tracker", "docs"),
+        "project" => ("tracker", "plans"),
+        "notification" => ("tracker", "inbox"),
+        _ => ("tracker", "tracker"),
+    }
+}
+
 fn row(item: &Item) -> Markup {
+    let (app, shape) = icon(item.kind);
     html! {
-        a.row href=(item.url) {
-            strong {
-                @if !item.badge.is_empty() { span.badge.(item.badge) { (item.badge) } " " }
-                (item.title)
-            }
-            span { (item.kind) @if !item.detail.is_empty() { " · " (item.detail) } " · " (ago(item.at)) }
+        a.line.tall href=(item.url) {
+            span.kind.(app) title=(item.kind) { (app_icon(shape)) }
+            span.title { b { (item.title) } @if !item.detail.is_empty() { small { (item.detail) } } }
+            @if !item.badge.is_empty() { span.badge.(item.badge) { (item.badge.replace('_', " ")) } }
+            span.when { (when(item.at)) }
         }
     }
 }
@@ -199,11 +211,21 @@ async fn search(
     };
     Ok(org_page(
         &ctx,
-        if q.is_empty() { "search" } else { q },
+        if q.is_empty() { "Search" } else { q },
         html! {
+            header.head {
+                h1 { "Search" }
+                @if !q.is_empty() {
+                    form method="post" action="pins" {
+                        input type="hidden" name="name" value=(q);
+                        input type="hidden" name="url" value=(search_href(q, &query.tab));
+                        button.ghost { (app_icon("pin")) "Save search" }
+                    }
+                }
+            }
             form method="get" action="search" {
                 input type="search" name="q" value=(q) autofocus aria-label="search everything"
-                    placeholder="crash in:errors since:7d, or assignee:me is:open";
+                    placeholder="Issues, docs, errors, builds";
             }
             div.chips {
                 @for chip in CHIPS {
@@ -214,31 +236,26 @@ async fn search(
             @if !q.is_empty() && problem.is_none() {
                 div.tabs data-live="issues inbox builds agents" {
                     a href=(search_href(q, "")) aria-current=[query.tab.is_empty().then_some("page")] {
-                        "all " span.dim { (outcome.total()) }
+                        "All " span.dim { (outcome.total()) }
                     }
                     @for (scope, items) in &outcome.found {
                         a href=(search_href(q, scope)) aria-current=[(query.tab == *scope).then_some("page")] {
                             (scope) " " span.dim { (count(items.len(), LIMIT)) }
                         }
                     }
-                    form.inline.end method="post" action="pins" {
-                        input type="hidden" name="name" value=(q);
-                        input type="hidden" name="url" value=(search_href(q, &query.tab));
-                        button { "pin" }
-                    }
                 }
-                @if shown.is_empty() { p.dim { "Nothing matches." } }
+                @if shown.is_empty() { (empty("search", "Nothing matches", "Try fewer words, or drop a filter.")) }
                 @for item in shown { (row(item)) }
                 @if !outcome.skipped.is_empty() {
                     details {
-                        summary.dim { "skipped in " (outcome.skipped.iter().map(|(scope, _)| *scope).collect::<Vec<_>>().join(", ")) }
+                        summary.dim { "Skipped in " (outcome.skipped.iter().map(|(scope, _)| *scope).collect::<Vec<_>>().join(", ")) }
                         dl { @for (scope, why) in &outcome.skipped { dt { (scope) } dd { (why) } } }
                     }
                 }
             }
             div #recent {}
-            details {
-                summary { "syntax" }
+            details.add {
+                summary { "Search syntax" }
                 dl {
                     dt { "anywhere" }
                     dd { "in:scope and -in:scope pick where to look, " (find::TIME_HELP) ", -key: negates, key:a,b means either, other words must all appear, \"quote phrases\"" }
@@ -257,11 +274,20 @@ struct FeedQuery {
     before: Option<i64>,
 }
 
+fn heading(date: &str, today: &str, yesterday: &str) -> String {
+    match date {
+        date if date == today => "Today".to_owned(),
+        date if date == yesterday => "Yesterday".to_owned(),
+        date => day(date),
+    }
+}
+
 fn feed(items: &[Item]) -> Markup {
-    let day = |item: &Item| utc(item.at)[..10].to_owned();
+    let date = |at: i64| utc(at)[..10].to_owned();
+    let (today, yesterday) = (date(now()), date(now() - 86400));
     html! {
         @for (i, item) in items.iter().enumerate() {
-            @if i == 0 || day(&items[i - 1]) != day(item) { h2.day { (day(item)) } }
+            @if i == 0 || date(items[i - 1].at) != date(item.at) { h2.day { (heading(&date(item.at), &today, &yesterday)) } }
             (row(item))
         }
     }
@@ -272,26 +298,27 @@ async fn activity(
     Extension(ctx): Extension<Ctx>,
     Query(query): Query<FeedQuery>,
 ) -> Result<Html<String>, Failure> {
-    if !(query.only.is_empty() || FEEDS.contains(&query.only.as_str())) {
+    if !(query.only.is_empty() || FEEDS.iter().any(|(id, _)| *id == query.only)) {
         return Err(Failure::not_found());
     }
     let before = query.before.unwrap_or(i64::MAX);
     let items = apps.activity(ctx.org_id, tracker::viewer(&ctx), &query.only, before, LIMIT).await?;
     Ok(org_page(
         &ctx,
-        "activity",
+        "Activity",
         html! {
+            header.head { h1 { "Activity" } }
             div.tabs data-live="issues builds agents" {
-                a href="activity" aria-current=[query.only.is_empty().then_some("page")] { "all" }
-                @for name in FEEDS {
-                    a href={ "activity?only=" (name) } aria-current=[(query.only == name).then_some("page")] { (name) }
+                a href="activity" aria-current=[query.only.is_empty().then_some("page")] { "All" }
+                @for (id, name) in FEEDS {
+                    a href={ "activity?only=" (id) } aria-current=[(query.only == id).then_some("page")] { (name) }
                 }
             }
-            @if items.is_empty() { p.dim { "Nothing happened yet." } }
+            @if items.is_empty() { (empty("activity", "Nothing happened yet", "Issues, errors, builds and agent jobs show up here.")) }
             (feed(&items))
             @if items.len() as i64 == LIMIT {
                 @if let Some(last) = items.last() {
-                    p { a href={ "activity?only=" (query.only) "&before=" (last.at) } { "older" } }
+                    p { a href={ "activity?only=" (query.only) "&before=" (last.at) } { "Older activity" } }
                 }
             }
         },
@@ -332,7 +359,7 @@ async fn home(
         pins.push((pin, found));
     }
     let mut recent = Vec::new();
-    for ((app, ..), only) in shell::APPS.iter().zip(FEEDS) {
+    for ((app, ..), (only, _)) in shell::APPS.iter().zip(FEEDS) {
         if ctx.apps.contains(app) {
             recent.extend(apps.activity(ctx.org_id, tracker::viewer(&ctx), only, i64::MAX, 10).await?);
         }
@@ -341,9 +368,9 @@ async fn home(
     recent.truncate(10);
     Ok(org_page(
         &ctx,
-        "overview",
+        "Overview",
         html! {
-            h1 data-live="issues inbox builds agents" { "overview" }
+            header.head data-live="issues inbox builds agents" { h1 { "Overview" } a.button.ghost href="activity" { "All activity" } }
             div.tiles {
                 @for (id, app, landing) in shell::APPS.into_iter().filter(|(id, ..)| ctx.apps.contains(id)) {
                     div.tile.(id) {
@@ -356,20 +383,17 @@ async fn home(
                     }
                 }
             }
-            h2 { "pinned" }
-            @if pins.is_empty() { p.dim { "Pin any page from the menu, or a search from its results." } }
             @for (pin, found) in &pins {
-                div.pin {
-                    div.actions {
-                        a href=(pin.url) { strong { (pin.name) } }
-                        form.inline method="post" action={ "pins/" (pin.id) "/delete" } { button aria-label={ "unpin " (pin.name) } { "unpin" } }
+                section.pin {
+                    div.head {
+                        h2 { a href=(pin.url) { (pin.name) } }
+                        form method="post" action={ "pins/" (pin.id) "/delete" } { button.link aria-label={ "unpin " (pin.name) } { "Unpin" } }
                     }
                     @for item in found { (item) }
                 }
             }
-            h2 { "recent" }
+            @if recent.is_empty() { (empty("activity", "Nothing happened yet", "Issues, errors, builds and agent jobs show up here.")) }
             (feed(&recent))
-            p { a href="activity" { "all activity" } }
         },
     )
     .into_response())
@@ -390,6 +414,7 @@ mod tests {
             }
         }
         assert_eq!(count(50, 50), "50+");
+        assert_eq!(heading("2026-11-02", "2026-11-03", "2026-11-02"), "Yesterday");
         assert_eq!(search_href("a b", "docs"), "search?q=a%20b&tab=docs");
     }
 }

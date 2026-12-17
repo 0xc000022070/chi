@@ -149,7 +149,7 @@ fn row_item(scope: &str, (id, title, key, person, at, extra): Row, who: &People)
 }
 
 fn change_item((at, kind, key, title, actor, field, old, new): Change, who: &People) -> Item {
-    let actor = who.get(actor).map_or_else(|| "someone".to_owned(), |person| format!("@{}", person.handle()));
+    let actor = who.get(actor).map_or_else(|| "chi".to_owned(), |person| format!("@{}", person.handle()));
     let detail = match kind.as_str() {
         "changed" => format!("{actor} {}", describe(&field, &old, &new)),
         "commented" => format!("{actor}: {}", excerpt(&new)),
@@ -159,7 +159,7 @@ fn change_item((at, kind, key, title, actor, field, old, new): Change, who: &Peo
     if kind == "wrote" || kind == "edited" {
         return Item { at, kind: "doc", title, url: format!("docs/{key}"), badge: "doc".to_owned(), detail };
     }
-    Item { at, kind: "issue", title: format!("{key} {title}"), url: format!("issues/{key}"), badge: kind, detail }
+    Item { at, kind: "issue", title: format!("{key} {title}"), url: format!("issues/{key}"), badge: String::new(), detail }
 }
 
 impl Tracker {

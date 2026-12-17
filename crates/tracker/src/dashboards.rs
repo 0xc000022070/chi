@@ -7,14 +7,13 @@ use axum::{
 use maud::{Markup, html};
 use rusqlite::{Connection, OptionalExtension, Result};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, now, org_page};
+use shell::{Ctx, Failure, Role, app_icon, empty, now, org_page, path, thousands};
 
 use crate::{
     Tracker,
-    insights::{BY, SCOPES, label, slice, weeks},
+    insights::{BY, SCOPES, bars, columns, label, slice, weeks},
     query::{self, Compiled},
     ui::status_name,
-    work::meter,
 };
 
 const KINDS: [(&str, &str); 3] = [("number", "Number"), ("bars", "Breakdown"), ("weekly", "Created vs completed")];
@@ -121,18 +120,20 @@ async fn list(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) ->
         &ctx,
         "Dashboards",
         html! {
-            header.head { h1 { "Dashboards" } }
-            @if all.is_empty() { p.empty { "No dashboards yet. A dashboard collects charts of filtered issues on one page." } }
-            ul {
-                @for d in &all { li { a href={ "dashboards/" (d.id) } { (d.name) } @if !d.shared { span.dim { " · private" } } } }
-            }
-            details.add {
-                summary { "New dashboard" }
-                form method="post" action="dashboards" {
-                    label { "Name " input name="name" required maxlength="200"; }
-                    @if ctx.role >= Role::Maintainer { label { input type="checkbox" name="shared" value="1" checked; " visible to the whole org" } }
-                    button { "Create" }
+            header.head {
+                h1 { "Dashboards" }
+                details.display {
+                    summary { "New dashboard" }
+                    form method="post" action="dashboards" {
+                        label { "Name " input name="name" required maxlength="200" placeholder="Release health"; }
+                        @if ctx.role >= Role::Maintainer { label { input type="checkbox" name="shared" value="1" checked; " Visible to the whole org" } }
+                        button.primary { "Create dashboard" }
+                    }
                 }
+            }
+            @if all.is_empty() { (empty("dashboards", "No dashboards yet", "A dashboard collects charts of filtered issues on one page.")) }
+            @for d in &all {
+                a.line href={ "dashboards/" (d.id) } { (app_icon("dashboards")) span.title { (d.name) } @if !d.shared { span.chip { "Private" } } }
             }
         },
     ))
@@ -159,21 +160,9 @@ fn widget_view(widget: &Widget, data: &Data, who: &crate::People) -> Markup {
     html! {
         @match data {
             Data::Bad(message) => { p.error { (message) } }
-            Data::Number(n) => { p { strong.big { (n) } " " span.dim { (status_name(&widget.scope)) " issues" } } }
-            Data::Bars(rows) => {
-                @let top = rows.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
-                @if rows.is_empty() { p.dim { "Nothing yet." } }
-                div.table { @for (key, n) in rows { div.trow.insight { span { (label(&widget.by, key.clone(), who)) } span.dim { (n) } span { (meter(n * 100 / top)) } } } }
-            }
-            Data::Weekly(weeks) => {
-                @let top = weeks.iter().map(|(a, b)| *a.max(b)).max().unwrap_or(0).max(1);
-                div.table {
-                    div.thead.insight { span { "Weeks ago" } span { "Created" } span { "Completed" } }
-                    @for (i, (created, completed)) in weeks.iter().enumerate() {
-                        div.trow.insight { span { (weeks.len() - 1 - i) } span { (meter(created * 100 / top)) " " (created) } span { (meter(completed * 100 / top)) " " (completed) } }
-                    }
-                }
-            }
+            Data::Number(n) => { p.figure { strong { (thousands(*n)) } span.dim { (status_name(&widget.scope)) " issues" } } }
+            Data::Bars(rows) => { (bars(&rows.iter().map(|(key, n)| (label(&widget.by, key.clone(), who), *n)).collect::<Vec<_>>())) }
+            Data::Weekly(weeks) => { (columns(weeks)) }
         }
     }
 }
@@ -199,35 +188,44 @@ async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Pa
     let can = editable(&ctx, &dashboard);
     Ok(org_page(
         &ctx,
-        "Dashboards",
+        &dashboard.name,
         html! {
-            header.head { h1 { a href="../dashboards" { "Dashboards" } " › " (dashboard.name) } }
-            div data-live="issues" {
-                @if shown.is_empty() { p.empty { "No widgets yet." } }
-                @for (data, widget) in &shown {
-                    section.frame {
-                        h2 {
-                            @if widget.query.is_empty() { (widget.title) } @else { a href={ "../issues?q=" (shell::url_encode(&widget.query)) } { (widget.title) } }
-                            @if !widget.query.is_empty() { " " span.dim { (widget.query) } }
+            header.head {
+                (path("dashboards", "../dashboards", "Dashboards", &dashboard.name))
+                @if can {
+                    details.display {
+                        summary { "Add chart" }
+                        form method="post" action={ (dashboard.id) "/widgets" } {
+                            label { "Title " input name="title" maxlength="200"; }
+                            label { "Chart " select name="kind" { @for (k, name) in KINDS { option value=(k) { (name) } } } }
+                            label { "Group by " select name="by" { @for b in BY { option value=(b) { (status_name(b)) } } } }
+                            label { "Issues " select name="scope" { @for s in SCOPES { option value=(s) { (status_name(s)) } } } }
+                            label { "Filter " input name="query" placeholder="label:bug team:ENG"; }
+                            button.primary { "Add chart" }
                         }
-                        (widget_view(widget, data, &who))
-                        @if can { form method="post" action={ (dashboard.id) "/widgets/" (widget.id) "/delete" } { button.link { "Remove widget" } } }
+                    }
+                    details.display {
+                        summary aria-label="dashboard options" { (app_icon("more")) }
+                        form.pop method="post" action={ (dashboard.id) "/delete" } { button.danger { "Delete dashboard" } }
                     }
                 }
             }
-            @if can {
-                details.add {
-                    summary { "Add widget" }
-                    form method="post" action={ (dashboard.id) "/widgets" } {
-                        label { "Title " input name="title" maxlength="200"; }
-                        label { "Chart " select name="kind" { @for (k, name) in KINDS { option value=(k) { (name) } } } }
-                        label { "Group by " select name="by" { @for b in BY { option value=(b) { (b) } } } }
-                        label { "Issues " select name="scope" { @for s in SCOPES { option value=(s) { (s) } } } }
-                        label { "Filter " input name="query" placeholder="label:bug team:ENG"; }
-                        button { "Add" }
+            @if shown.is_empty() { (empty("dashboards", "No charts yet", "Add a chart to see the issues behind it here.")) }
+            div.widgets data-live="issues" {
+                @for (data, widget) in &shown {
+                    section.wide[matches!(data, Data::Weekly(_))] {
+                        header {
+                            h2 { @if widget.query.is_empty() { (widget.title) } @else { a href={ "../issues?q=" (shell::url_encode(&widget.query)) } title=(widget.query) { (widget.title) } } }
+                            @if can {
+                                details.display {
+                                    summary aria-label={ "options for " (widget.title) } { (app_icon("more")) }
+                                    form.pop method="post" action={ (dashboard.id) "/widgets/" (widget.id) "/delete" } { button.danger { "Remove chart" } }
+                                }
+                            }
+                        }
+                        (widget_view(widget, data, &who))
                     }
                 }
-                form method="post" action={ (dashboard.id) "/delete" } { button.link { "Delete dashboard" } }
             }
         },
     ))

@@ -31,19 +31,26 @@ async fn page(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Qu
         &ctx,
         "Import issues",
         html! {
-            h1 { "Import issues" }
+            header.head { h1 { "Import issues" } }
             @if let Some(count) = done.imported {
-                p { "Imported " (count) " issues into " a href={ "team/" (done.team) } { (done.team) } "." }
+                p.flash { "Imported " (count) " issues into " a href={ "team/" (done.team) } { (done.team) } "." }
             }
-            p.dim { "Upload a CSV export from Jira (Filters, Export, CSV all fields), Asana (Export, CSV), Shortcut (Settings, Export data) or any CSV with a Title column. \
-                     For GitHub Issues upload the JSON from gh issue list --state all --limit 10000 --json number,title,body,state,stateReason,labels,assignees,url. \
-                     Status, priority, assignee (matched by email), labels, issue type, estimate and due date carry over. Every row is imported or none is." }
-            form.settings method="post" action="import" enctype="multipart/form-data" {
-                label { "Team " select name="team" {
+            div.panels {
+            p.dim { "Status, priority, assignee (matched by email), labels, issue type, estimate and due date carry over. Every row is imported or none is." }
+            dl {
+                dt { "Jira" } dd { "Filters, Export, CSV all fields" }
+                dt { "Asana" } dd { "Export, CSV" }
+                dt { "Shortcut" } dd { "Settings, Export data" }
+                dt { "Anything else" } dd { "A CSV with a Title column" }
+                dt { "GitHub Issues" } dd { "The JSON from " code { "gh issue list --state all --limit 10000 --json number,title,body,state,stateReason,labels,assignees,url" } }
+            }
+            form.stack method="post" action="import" enctype="multipart/form-data" {
+                label { "Team" select name="team" {
                     @for team in &teams { option value=(team.prefix) selected[team.prefix == done.team] { (team.name) " (" (team.prefix) ")" } }
                 } }
-                label { "CSV or JSON file " input type="file" name="file" accept=".csv,text/csv,.json,application/json" required; }
-                p { button.primary { "Import" } }
+                label { "CSV or JSON file" input type="file" name="file" accept=".csv,text/csv,.json,application/json" required; }
+                button.primary { "Import" }
+            }
             }
         },
     ))

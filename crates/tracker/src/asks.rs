@@ -45,13 +45,15 @@ async fn page(State(tracker): State<Tracker>, Path(token): Path<String>) -> Resu
         &format!("Request to {name}"),
         false,
         html! {
+            div.gate {
             h1 { "Request to " (name) }
-            form.settings method="post" {
-                label { "Your email " input type="email" name="email" required maxlength="200"; }
-                label { "Title " input name="title" required maxlength="200"; }
-                label { "Details " textarea name="description" rows="8" maxlength="10000" {} }
+            form.stack method="post" {
+                label { "Your email" input type="email" name="email" required maxlength="200"; }
+                label { "Title" input name="title" required maxlength="200"; }
+                label { "Details" textarea name="description" rows="8" maxlength="10000" {} }
                 input type="text" name="website" hidden tabindex="-1" autocomplete="off" aria-hidden="true";
-                p { button.primary { "Send" } }
+                button.primary { "Send request" }
+            }
             }
         },
     ))
@@ -66,7 +68,7 @@ async fn submit(State(tracker): State<Tracker>, Path(token): Path<String>, heade
     if !email.contains('@') || email.len() > 200 || title.is_empty() || title.chars().count() > 200 || ask.description.len() > 10_000 {
         return Err(Failure::bad_request("an email, a title up to 200 characters and details up to 10000 are required"));
     }
-    let thanks = hub_page("Request sent", false, html! { h1 { "Thanks" } p { "Your request reached " (name) "." } });
+    let thanks = hub_page("Request sent", false, html! { div.gate { h1 { "Thanks" } p.dim { "Your request reached " (name) "." } } });
     if !ask.website.is_empty() {
         return Ok(thanks);
     }

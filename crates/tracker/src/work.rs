@@ -8,7 +8,7 @@ use maud::{Markup, PreEscaped, html};
 use rusqlite::types::Value;
 use serde::Deserialize;
 use serde_json::json;
-use shell::{Ctx, Failure, Role, ago, markdown, now, org_page, url_encode};
+use shell::{Ctx, Failure, Role, app_icon, day, empty, markdown, now, org_page, path, url_encode, when};
 
 const SUBTEAMS: &str = "WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT c.id FROM projects c JOIN t ON c.parent_id = t.id) SELECT id FROM t";
 
@@ -100,13 +100,25 @@ pub fn avatar(who: &People, id: Option<i64>) -> Markup {
         Some(person) => {
             let handle = person.handle();
             let initials: String = handle.chars().filter(|c| c.is_alphanumeric()).take(2).collect();
-            html! { span.avatar title=(handle) { (initials.to_uppercase()) } }
+            html! { span.avatar style={ "--hue:hsl(" (person.id * 67 % 360) " 45% 42%)" } title=(handle) { (initials.to_uppercase()) } }
         }
         None => html! { span.avatar.none title="unassigned" {} },
     }
 }
 
-fn line(issue: &Issue, who: &People, can: bool) -> Markup {
+pub fn label_chips(issue: &Issue) -> Markup {
+    html! { @for (label, color) in issue.labels.iter().zip(&issue.colors) { span.chip { i style={ "background:" (color) } {} (label) } } }
+}
+
+pub fn due_chip(issue: &Issue) -> Markup {
+    let late = issue.completed_at.is_none() && issue.due_date < cycles::today();
+    html! {
+        @if !issue.due_date.is_empty() { span.chip.breached[late] title=(if late { "overdue" } else { "due date" }) { (app_icon("clock")) (day(&issue.due_date)) } }
+        @if let Some(due) = issue.sla_due() { (sla_chip(due)) }
+    }
+}
+
+pub fn line(issue: &Issue, who: &People, can: bool) -> Markup {
     html! {
         div.line data-issue=(issue.identifier()) {
             @if can { input type="checkbox" aria-label={ "select " (issue.identifier()) }; }
@@ -115,17 +127,15 @@ fn line(issue: &Issue, who: &People, can: bool) -> Markup {
             (status_icon(&issue.status))
             a.title href={ "issues/" (issue.identifier()) } { (issue.title) }
             span.meta {
-                @if issue.error_ref.is_some() { span.chip { "error" } }
-                @for label in &issue.labels { span.chip { i {} (label) } }
-                @if !issue.plan.is_empty() { span.chip { (issue.plan) } }
-                @if !issue.plan_milestone.is_empty() { span.chip { (issue.plan_milestone) } }
+                (due_chip(issue))
+                @if issue.error_ref.is_some() { span.chip title="from a reported error" { (app_icon("errors")) "Error" } }
+                (label_chips(issue))
+                @if !issue.plan.is_empty() { span.chip { (app_icon("plans")) (issue.plan) @if !issue.plan_milestone.is_empty() { " · " (issue.plan_milestone) } } }
                 @if let Some(cycle) = issue.cycle { span.chip { "Cycle " (cycle) } }
-                @if !issue.due_date.is_empty() { span.chip { "due " (issue.due_date) } }
-                @if let Some(due) = issue.sla_due() { (sla_chip(due)) }
-                @if let Some(estimate) = issue.estimate_label() { span.chip { (estimate) } }
+                @if let Some(estimate) = issue.estimate_label() { span.chip title="estimate" { (estimate) } }
             }
             (avatar(who, issue.assignee))
-            span.when { (ago(issue.updated_at)) }
+            span.when { (when(issue.updated_at)) }
         }
     }
 }
@@ -189,7 +199,7 @@ fn groups<'a>(issues: &'a [Issue], who: &People, group: &str) -> Vec<(Markup, St
     }
 }
 
-const LIST: &str = r#"document.querySelectorAll('form.auto').forEach(f=>f.addEventListener('change',()=>f.requestSubmit()));const rows=[...document.querySelectorAll('.line')],bulk=document.getElementById('bulk');let at=-1;
+const LIST: &str = r#"document.addEventListener('change',e=>{const f=e.target.form;if(f?.classList.contains('auto'))f.requestSubmit()});const rows=[...document.querySelectorAll('.line')],bulk=document.getElementById('bulk');let at=-1;
 function to(i){if(!rows.length)return;at=Math.max(0,Math.min(rows.length-1,i));rows.forEach((r,j)=>r.classList.toggle('at',j===at));rows[at].scrollIntoView({block:'nearest'})}
 async function peek(href){let d=document.getElementById('peek');if(!d){d=document.createElement('dialog');d.id='peek';d.className='peek';d.addEventListener('click',e=>{if(e.target===d)d.close()});document.body.append(d)}const r=await fetch(href);if(!r.ok)return;const m=new DOMParser().parseFromString(await r.text(),'text/html').querySelector('main');if(!m)return;m.querySelectorAll('script').forEach(n=>n.remove());m.querySelectorAll('input,select,textarea,button').forEach(n=>n.disabled=true);d.replaceChildren(...m.childNodes);d.showModal()}
 function picked(){const k=rows.filter(r=>r.querySelector('input:checked')).map(r=>r.dataset.issue);if(!bulk)return;bulk.hidden=!k.length;bulk.elements.keys.value=k.join(',');bulk.querySelector('output').textContent=k.length+' selected'}
@@ -201,7 +211,7 @@ else if(e.key==='Enter'&&at>=0&&e.target.type!=='checkbox'){location=rows[at].qu
 else if(e.key===' '&&at>=0){e.preventDefault();peek(rows[at].querySelector('a.title').href)}
 else if(e.key==='Escape'){rows.forEach(r=>{const c=r.querySelector('input');if(c)c.checked=false});picked()}
 else if(bulk&&{s:1,p:1,a:1,P:1,C:1}[e.key]){if(!rows.some(r=>r.querySelector('input:checked'))&&at>=0){const c=rows[at].querySelector('input');if(c){c.checked=true;picked()}}if(bulk.hidden)return;e.preventDefault();const s=bulk.elements[{s:'status',p:'priority',a:'assignee',P:'plan',C:'cycle'}[e.key]];s.focus();try{s.showPicker()}catch{}}});
-if(bulk)bulk.addEventListener('change',e=>{if(e.target.matches('select')&&e.target.value)bulk.requestSubmit()});"#;
+if(bulk)bulk.addEventListener('reset',()=>{rows.forEach(r=>{const c=r.querySelector('input');if(c)c.checked=false});setTimeout(picked)});if(bulk)bulk.addEventListener('change',e=>{if(e.target.matches('select')&&e.target.value)bulk.requestSubmit()});"#;
 
 pub struct Lists<'a> {
     pub who: &'a People,
@@ -214,7 +224,7 @@ pub fn issue_list(issues: &[Issue], group: &str, lists: &Lists) -> Markup {
     let who = lists.who;
     html! {
         div.issues {
-            @if issues.is_empty() { p.empty { "No issues here." } }
+            @if issues.is_empty() { (empty("tracker", "No issues here", "Press c to write one, or change the filters above.")) }
             @for (icon, name, items) in groups(issues, who, group) {
                 @if !items.is_empty() {
                     @if group != "none" { h3.group { (icon) " " (name) " " span.dim { (items.len()) } } }
@@ -232,7 +242,8 @@ pub fn issue_list(issues: &[Issue], group: &str, lists: &Lists) -> Markup {
                 select name="assignee" aria-label="assignee" { option value="" { "Assignee" } @for person in &who.0 { option value=(person.email) { (person.handle()) } } }
                 select name="plan" aria-label="project" { option value="" { "Project" } option value="none" { "no project" } @for plan in lists.plans { option value=(plan.name) { (plan.name) } } }
                 select name="cycle" aria-label="cycle" { option value="" { "Cycle" } option value="current" { "current cycle" } option value="none" { "no cycle" } }
-                button { "Apply" }
+                noscript { button { "Apply" } }
+                button type="reset" title="Clear the selection (Esc)" { "Clear" }
             }
         }
         script { (PreEscaped(LIST)) }
@@ -264,9 +275,9 @@ impl Display {
                 summary { "Display" }
                 form.auto method="get" action=(action) {
                     @if !self.tab.is_empty() { input type="hidden" name="tab" value=(self.tab); }
-                    label { "Grouping " select name="group" { @for g in GROUPS { option value=(g) selected[g == self.group()] { (if g == "plan" { "project" } else { g }) } } } }
-                    label { "Ordering " select name="order" { @for o in ORDERS { option selected[o == self.order] { (o) } } } }
-                    noscript { button { "apply" } }
+                    label { "Grouping " select name="group" { @for g in GROUPS { option value=(g) selected[g == self.group()] { (if g == "plan" { "Project".to_owned() } else { status_name(g) }) } } } }
+                    label { "Ordering " select name="order" { @for o in ORDERS { option value=(o) selected[o == self.order] { (status_name(o)) } } } }
+                    noscript { button { "Apply" } }
                 }
             }
         }
@@ -370,8 +381,11 @@ async fn my_issues(
         &ctx,
         "My issues",
         html! {
-            header.head { h1 { "My issues" } (display.form("my-issues")) }
-            (tabs("my-issues", if display.tab.is_empty() { "assigned" } else { &display.tab }, &[("assigned", "Assigned"), ("created", "Created"), ("subscribed", "Subscribed"), ("activity", "Activity")]))
+            header.head { h1 { "My issues" } @if lists.can { a.button href="issues/new" data-key="c" { "New issue" } } }
+            div.toolbar {
+                (tabs("my-issues", if display.tab.is_empty() { "assigned" } else { &display.tab }, &[("assigned", "Assigned"), ("created", "Created"), ("subscribed", "Subscribed"), ("activity", "Activity")]))
+                (display.form("my-issues"))
+            }
             (issue_list(&issues, group, &lists))
         },
     ))
@@ -408,8 +422,7 @@ async fn archive(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>)
         "Archive",
         html! {
             header.head { h1 { "Archive" } }
-            @if issues.is_empty() { p.dim { "Nothing archived. Archive an issue from its page." } }
-            (issue_list(&issues, "none", &lists))
+            @if issues.is_empty() { (empty("archive", "Nothing archived", "Archive an issue from its page and it waits here.")) } @else { (issue_list(&issues, "none", &lists)) }
         },
     ))
 }
@@ -510,9 +523,8 @@ async fn triage(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, 
         &format!("{} triage", team.name),
         html! {
             (team_head(&ctx, &team, team_has_cycles(&tracker, team.id).await?, "triage"))
-            p.dim { "New issues from people outside the team, errors and agents land here. Accept moves an issue to the backlog." }
             div.issues data-live="issues" {
-                @if issues.is_empty() { p.empty { "Triage is empty." } }
+                @if issues.is_empty() { (empty("inbox", "Triage is empty", "New issues from people outside the team, errors and agents land here. Accept moves one to the backlog.")) }
                 @for issue in &issues {
                     div.triage {
                         (line(issue, &who, false))
@@ -579,7 +591,7 @@ async fn team_cycles(State(tracker): State<Tracker>, Extension(ctx): Extension<C
         &format!("{} cycles", team.name),
         html! {
             (team_head(&ctx, &team, weeks > 0, "cycles"))
-            @if weeks == 0 { p.empty { "Cycles are off for this team. Turn them on below to plan work in fixed one to eight week sprints; unfinished issues roll into the next cycle." } }
+            @if weeks == 0 { (empty("activity", "Cycles are off for this team", "Turn them on below to plan work in fixed one to eight week sprints. Unfinished issues roll into the next cycle.")) }
             @for when in ["current", "upcoming", "past"] {
                 @let items: Vec<&Cycle> = {
                     let mut items: Vec<&Cycle> = list.iter().filter(|cycle| cycle.when(&today) == when).collect();
@@ -589,11 +601,10 @@ async fn team_cycles(State(tracker): State<Tracker>, Extension(ctx): Extension<C
                 @if !items.is_empty() {
                     h3.group { (status_name(when)) " " span.dim { (items.len()) } }
                     @for cycle in items {
-                        a.line href={ "team/" (team.prefix) "/cycles/" (cycle.number) } {
-                            span.title { (cycle.title()) }
-                            span.meta { span.chip { (cycle.starts_on) " → " (cycle.ends_on) } }
-                            span.dim { (cycle.done) " of " (cycle.total) " done" }
+                        a.line.tall href={ "team/" (team.prefix) "/cycles/" (cycle.number) } {
+                            span.title { b { (cycle.title()) } small { (day(&cycle.starts_on)) " – " (day(&cycle.ends_on)) " · " (cycle.done) " of " (cycle.total) " done" } }
                             (meter(cycle_percent(cycle)))
+                            span.num { (cycle_percent(cycle)) "%" }
                         }
                     }
                 }
@@ -603,7 +614,7 @@ async fn team_cycles(State(tracker): State<Tracker>, Extension(ctx): Extension<C
                     summary { "Cycle settings" }
                     form method="post" action={ "team/" (team.prefix) "/cycles" } {
                         label { "Duration " select name="weeks" {
-                            @for w in [0, 1, 2, 3, 4, 6, 8] { option value=(w) selected[w == weeks] { @if w == 0 { "off" } @else { (w) " week" @if w > 1 { "s" } } } }
+                            @for w in [0, 1, 2, 3, 4, 6, 8] { option value=(w) selected[w == weeks] { @if w == 0 { "Off" } @else { (w) " week" @if w > 1 { "s" } } } }
                         } }
                         label { "First cycle starts " input type="date" name="start" value=(if start.is_empty() { today.clone() } else { start.clone() }) disabled[!start.is_empty()]; }
                         button { "Save" }
@@ -646,30 +657,37 @@ async fn configure_cycles(
 }
 
 fn burnup(days: &[(String, i64, i64)], today: &str) -> Markup {
-    let (w, h) = (640.0, 160.0);
-    let top = days.iter().map(|(_, scope, _)| *scope).max().unwrap_or(0).max(1) as f64;
-    let step = w / (days.len().max(2) - 1) as f64;
+    let (w, h) = (100.0, 100.0);
+    let top = days.iter().map(|(_, scope, _)| *scope).max().unwrap_or(0).max(1);
     let shown: Vec<_> = days.iter().filter(|(day, ..)| day.as_str() <= today).collect();
+    let x = |n: usize| (n as f64 + 0.5) * w / days.len().max(1) as f64;
     let points = |pick: fn(&(String, i64, i64)) -> i64| {
         shown
             .iter()
             .enumerate()
-            .map(|(n, day)| format!("{:.1},{:.1}", n as f64 * step, h - pick(day) as f64 * h / top))
+            .map(|(n, day)| format!("{:.2},{:.2}", x(n), h - pick(day) as f64 * h / top as f64))
             .collect::<Vec<_>>()
             .join(" ")
     };
     let done = points(|day| day.2);
-    let area = if shown.is_empty() { String::new() } else { format!("0,{h} {done} {:.1},{h}", (shown.len() - 1) as f64 * step) };
+    let area = if shown.is_empty() { String::new() } else { format!("{:.2},{h} {done} {:.2},{h}", x(0), x(shown.len() - 1)) };
     html! {
-        svg.burnup viewBox={ "-4 -4 " (w + 8.0) " " (h + 24.0) } role="img" aria-label="burn-up chart" {
-            line x1="0" y1=(h) x2=(w) y2=(h) stroke="currentColor" opacity=".2" {}
-            polygon points=(area) fill="#5e6ad2" opacity=".15" {}
-            polyline points=(points(|day| day.1)) fill="none" stroke="#95a2b3" stroke-width="1.5" {}
-            polyline points=(done) fill="none" stroke="#5e6ad2" stroke-width="2" {}
-            @if let (Some(first), Some(last)) = (days.first(), days.last()) {
-                text x="0" y=(h + 18.0) font-size="11" fill="currentColor" opacity=".6" { (first.0) }
-                text x=(w) y=(h + 18.0) font-size="11" fill="currentColor" opacity=".6" text-anchor="end" { (last.0) }
+        figure.burnup {
+            figcaption { span { i.scope {} "Scope" } span { i {} "Completed" } }
+            div.plot {
+                span.top { (top) }
+                svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="issues in the cycle and issues completed, per day" {
+                    polygon points=(area) fill="var(--accent)" opacity=".16" {}
+                    polyline.scope points=(points(|day| day.1)) {}
+                    polyline points=(done) {}
+                }
+                div.days {
+                    @for (date, scope, done) in days {
+                        @if date.as_str() <= today { span.today[date == today] data-tip={ (day(date)) ": " (done) " of " (scope) " completed" } {} } @else { span {} }
+                    }
+                }
             }
+            @if let (Some(first), Some(last)) = (days.first(), days.last()) { div.axis { span { (day(&first.0)) } span { (day(&last.0)) } } }
         }
     }
 }
@@ -708,7 +726,7 @@ async fn cycle(
         html! {
             (team_head(&ctx, &team, true, "cycles"))
             header.head {
-                h2 { (cycle.title()) " " span.dim { (cycle.starts_on) " → " (cycle.ends_on) " · " (cycle.when(&today)) } }
+                h2 { (cycle.title()) " " span.dim { (day(&cycle.starts_on)) " – " (day(&cycle.ends_on)) " · " (cycle.when(&today)) } }
                 (display.form(&base))
             }
             div.stats {
@@ -771,9 +789,9 @@ async fn plan_list(
                 (crate::timeline::timeline(&shown, &cycles::today()))
             } @else {
                 div.table data-live="issues" {
-                    div.thead { span { "Name" } span { "Health" } span { "Lead" } span { "Target" } span { "Status" } span { "Progress" } }
-                    @if shown.is_empty() && templates { p.empty { "No templates yet. Tick \"Template\" on a project to reuse its description and milestones." } }
-                    @else if shown.is_empty() { p.empty { "No projects yet. A project groups issues across teams toward a goal with a target date." } }
+                    @if !shown.is_empty() { div.thead { span { "Name" } span { "Health" } span { "Lead" } span { "Target" } span { "Status" } span { "Progress" } } }
+                    @if shown.is_empty() && templates { (empty("templates", "No templates yet", "Tick Template on a project to reuse its description and milestones.")) }
+                    @else if shown.is_empty() { (empty("plans", "No projects yet", "A project groups issues across teams toward a goal with a target date.")) }
                     (plan_rows(&shown, &who))
                 }
             }
@@ -785,10 +803,10 @@ pub fn plan_rows(plans: &[&Plan], who: &People) -> Markup {
     html! {
         @for plan in plans {
             a.trow href={ "plans/" (plan.id) } {
-                span { strong { (plan.name) } @for label in plan.labels() { " " span.chip { (label) } } @if !plan.summary.is_empty() { " " span.dim { (plan.summary) } } }
+                span { strong { (plan.name) } @for label in plan.labels() { " " span.chip { (label) } } @if !plan.summary.is_empty() { small { (plan.summary) } } }
                 (health(&plan.health))
                 span { (avatar(who, plan.lead)) }
-                span.dim { (if plan.target_date.is_empty() { "—" } else { &plan.target_date }) }
+                span.dim { (if plan.target_date.is_empty() { "—".to_owned() } else { day(&plan.target_date) }) }
                 span { (status_name(&plan.status)) }
                 span { (meter(plan.progress())) " " (plan.progress()) "%" }
             }
@@ -798,21 +816,22 @@ pub fn plan_rows(plans: &[&Plan], who: &People) -> Markup {
 
 fn plan_fields(plan: Option<&Plan>, who: &People, teams: &[Project], team: &str) -> Markup {
     let text = |get: fn(&Plan) -> &str| plan.map(get).unwrap_or("");
+    let form = plan.map(|_| "plan");
     html! {
-        label { "Status " select name="status" { @for s in plans::STATUSES { option value=(s) selected[plan.map_or(s == "planned", |p| p.status == s)] { (status_name(s)) } } } }
-        label { "Priority " select name="priority" { @for (n, p) in PRIORITIES.iter().enumerate() { option value=(p) selected[plan.is_some_and(|plan| plan.priority == n as i64)] { (status_name(p)) } } } }
-        label { "Lead " select name="lead" {
-            option value="" { "nobody" }
+        label { "Status " select name="status" form=[form] { @for s in plans::STATUSES { option value=(s) selected[plan.map_or(s == "planned", |p| p.status == s)] { (status_name(s)) } } } }
+        label { "Priority " select name="priority" form=[form] { @for (n, p) in PRIORITIES.iter().enumerate() { option value=(p) selected[plan.is_some_and(|plan| plan.priority == n as i64)] { (status_name(p)) } } } }
+        label { "Lead " select name="lead" form=[form] {
+            option value="" { "Nobody" }
             @for person in who.0.iter().filter(|person| !person.agent) { option value=(person.email) selected[plan.is_some_and(|p| p.lead == Some(person.id))] { (person.handle()) } }
         } }
-        label { "Team " select name="team" {
-            option value="" { "no team" }
+        label { "Team " select name="team" form=[form] {
+            option value="" { "No team" }
             @for t in teams { option value=(t.prefix) selected[plan.map_or(t.prefix.eq_ignore_ascii_case(team), |p| p.team == t.prefix)] { (t.name) } }
         } }
-        label { "Start date " input type="date" name="start_date" value=(text(|p| &p.start_date)); }
-        label { "Target date " input type="date" name="target_date" value=(text(|p| &p.target_date)); }
-        label { "Labels " input name="labels" value=(text(|p| &p.labels)) placeholder="comma separated"; }
-        label { input type="checkbox" name="template" value="1" checked[plan.is_some_and(|p| p.template)]; " Template" }
+        label { "Start date " input type="date" name="start_date" form=[form] value=(text(|p| &p.start_date)); }
+        label { "Target date " input type="date" name="target_date" form=[form] value=(text(|p| &p.target_date)); }
+        label { "Labels " input name="labels" form=[form] value=(text(|p| &p.labels)) placeholder="comma separated"; }
+        label { input type="checkbox" name="template" value="1" form=[form] checked[plan.is_some_and(|p| p.template)]; " Template" }
     }
 }
 
@@ -829,13 +848,13 @@ async fn new_plan(
         &ctx,
         "New project",
         html! {
-            h1 { "New project" }
-            form.plan method="post" action="plans" {
+            header.head { (path("plans", "plans", "Projects", "New project")) }
+            form.plan.narrow method="post" action="plans" {
                 input.big name="name" required autofocus placeholder="Project name" aria-label="name";
-                input name="summary" placeholder="Add a short summary…" aria-label="summary";
+                input.quiet name="summary" placeholder="Add a short summary…" aria-label="summary";
                 textarea name="description" rows="8" placeholder="Write a description, a project brief, or collect ideas… (Markdown)" aria-label="description" {}
                 div.props { (plan_fields(None, &who, &teams, &filter.team)) }
-                button { "Create project" }
+                button.primary { "Create project" }
             }
         },
     ))
@@ -923,48 +942,49 @@ async fn plan(
         &ctx,
         &plan.name,
         html! {
-            p.dim {
-                a href="plans" { "Projects" } " › " (plan.name) " "
-                form.inline method="post" action={ (base) "/subscribe" } {
-                    @if subscribed { button.link name="on" value="0" { "unsubscribe" } } @else { button.link name="on" value="1" { "subscribe" } }
-                }
-            }
-            div.split data-live="issues" {
-                div {
-                    form.plan.auto method="post" action=(base) {
-                        fieldset disabled[!can] {
-                            input.big name="name" required value=(plan.name) aria-label="name";
-                            input name="summary" value=(plan.summary) placeholder="Add a short summary…" aria-label="summary";
-                            details open[!plan.description.is_empty()] {
-                                summary.dim { "Description" }
-                                div.md { (markdown(&plan.description)) }
-                                textarea name="description" rows="8" aria-label="description" { (plan.description) }
-                            }
-                            div.props { (plan_fields(Some(&plan), &who, &teams, "")) }
-                            noscript { button { "save" } }
+            header.head {
+                (path("plans", "plans", "Projects", &plan.name))
+                div.actions {
+                    form.inline method="post" action={ (base) "/subscribe" } {
+                        @if subscribed { button.ghost name="on" value="0" title="Stop following this project" { (app_icon("bell")) span.opt { "Subscribed" } } } @else { button.ghost name="on" value="1" title="Follow this project" { (app_icon("bell")) span.opt { "Subscribe" } } }
+                    }
+                    details.display {
+                        summary aria-label="more" title="More" { (app_icon("more")) }
+                        div.pop {
+                            button type="button" data-copy="link" { "Copy link" }
+                            @if can { form method="post" action={ (base) "/copy" } { button { @if plan.template { "Create project from template" } @else { "Duplicate project" } } } }
                         }
                     }
-                    header.head {
-                        h2 { "Issues " span.dim { (plan.done) " of " (plan.total) " done" } }
-                        @if can { a.button href={ "issues/new?plan=" (url_encode(&plan.name)) "&project=" (plan.team) } data-key="c" { "New issue" } }
-                        (display.form(&base))
+                    @if can { a.button.primary href={ "issues/new?plan=" (url_encode(&plan.name)) "&project=" (plan.team) } data-key="c" { "New issue" } }
+                }
+            }
+            div.split.doc data-live="issues" {
+                div {
+                    form #plan .plan.auto method="post" action=(base) {
+                        fieldset disabled[!can] {
+                            input.big name="name" required value=(plan.name) aria-label="name";
+                            input.quiet name="summary" value=(plan.summary) placeholder="Add a short summary…" aria-label="summary";
+                            @if !plan.description.is_empty() { div.md { (markdown(&plan.description)) } }
+                            @if can {
+                                details.edit {
+                                    summary data-key="e" { @if plan.description.is_empty() { "Add a description" } @else { "Edit description" } }
+                                    textarea name="description" rows="8" aria-label="description" { (plan.description) }
+                                }
+                            }
+                            noscript { button { "Save" } }
+                        }
                     }
-                    (issue_list(&issues, display.group(), &lists))
                 }
                 aside {
                     h3 { "Progress" }
-                    p { (meter(plan.progress())) " " (plan.progress()) "%" }
-                    @if !plan.labels.is_empty() { p { @for label in plan.labels() { a.chip href={ "plans?label=" (url_encode(label)) } { (label) } " " } } }
-                    @if can {
-                        form.inline method="post" action={ (base) "/copy" } {
-                            button.link { @if plan.template { "Create project from template" } @else { "Duplicate project" } }
-                        }
-                    }
+                    (progress(plan.done, plan.total, plan.progress()))
                     p { (health(&plan.health)) }
+                    h3 { "Properties" }
+                    fieldset disabled[!can] { div.props { (plan_fields(Some(&plan), &who, &teams, "")) } }
                     h3 { "Milestones" }
                     @for m in &milestones {
                         div.milestone {
-                            span { strong { (m.name) } @if !m.target_date.is_empty() { " " span.dim { (m.target_date) } } }
+                            span { strong { (m.name) } @if !m.target_date.is_empty() { " " span.dim { (day(&m.target_date)) } } }
                             span.dim { (m.done) "/" (m.total) }
                             (meter(if m.total == 0 { 0 } else { m.done * 100 / m.total }))
                             @if can {
@@ -988,7 +1008,7 @@ async fn plan(
                     h3 { "Dependencies" }
                     @for d in &dependencies {
                         div.milestone {
-                            span { span.dim { @if d.blocks { "blocks " } @else { "blocked by " } } a href={ "plans/" (d.id) } { (d.name) } @if !d.blocks && d.open { " " span.chip { "open" } } }
+                            span { span.dim { @if d.blocks { "Blocks " } @else { "Blocked by " } } a href={ "plans/" (d.id) } { (d.name) } @if !d.blocks && d.open { " " span.chip { "open" } } }
                             @if can {
                                 form.inline method="post" action={ (base) "/dependencies" } {
                                     input type="hidden" name="other" value=(d.id);
@@ -1002,30 +1022,48 @@ async fn plan(
                         details.add {
                             summary { "Add dependency" }
                             form method="post" action={ (base) "/dependencies" } {
-                                select name="blocks" aria-label="kind" { option value="false" { "blocked by" } option value="true" { "blocks" } }
+                                select name="blocks" aria-label="kind" { option value="false" { "Blocked by" } option value="true" { "Blocks" } }
                                 select name="other" aria-label="project" { @for p in all.iter().filter(|p| p.id != id) { option value=(p.id) { (p.name) } } }
                                 button name="on" value="true" { "Add" }
                             }
                         }
                     }
-                    h3 { "Updates" }
+                }
+                div {
+                    h2 { "Updates" }
                     @if can {
-                        form method="post" action={ (base) "/updates" } {
-                            select name="health" aria-label="health" { @for h in plans::HEALTH { option value=(h) selected[h == plan.health] { (status_name(h)) } } }
-                            textarea name="body" rows="4" required placeholder="Write a project update…" aria-label="update" {}
-                            button { "Post update" }
+                        details.add {
+                            summary { "Write an update" }
+                            form method="post" action={ (base) "/updates" } {
+                                label { "Health " select name="health" { @for h in plans::HEALTH { option value=(h) selected[h == plan.health] { (status_name(h)) } } } }
+                                textarea name="body" rows="4" required placeholder="What changed, what is next, what is in the way" aria-label="update" {}
+                                div.actions { button.primary { "Post update" } }
+                            }
                         }
                     }
-                    @for update in &updates {
-                        div.frame {
-                            span.dim { (health(&update.health)) " @" (who.name(update.author)) " · " (ago(update.created_at)) }
-                            div.md { (markdown(&update.body)) }
-                        }
+                    @for update in updates.iter().take(1) { (said_update(update, &who)) }
+                    @if updates.len() > 1 {
+                        details { summary.dim { (updates.len() - 1) " earlier" } @for update in &updates[1..] { (said_update(update, &who)) } }
                     }
+                    div.head { h2 { "Issues " span.dim { (plan.done) " of " (plan.total) " done" } } (display.form(&base)) }
+                    (issue_list(&issues, display.group(), &lists))
                 }
             }
         },
     ))
+}
+
+pub fn progress(done: i64, total: i64, percent: i64) -> Markup {
+    html! { div.progress title={ (done) " of " (total) " done" } { span { strong { (percent) "%" } span.dim { (done) " of " (total) " done" } } div.bar { i style={ "width:" (percent.clamp(0, 100)) "%" } {} } } }
+}
+
+fn said_update(update: &plans::Update, who: &People) -> Markup {
+    html! {
+        article.said {
+            header { (avatar(who, update.author)) strong { (who.name(update.author)) } span.dim { (when(update.created_at)) } span.end { (health(&update.health)) } }
+            div.md { (markdown(&update.body)) }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1130,8 +1168,8 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
         &format!("{} settings", team.name),
         html! {
             (team_head(&ctx, &team, cycles, "settings"))
-            form.settings method="post" action={ "team/" (team.prefix) "/settings" } {
-                h3 { "Parent team" }
+            form.settings.narrow method="post" action={ "team/" (team.prefix) "/settings" } {
+                h2 { "Parent team" }
                 label { "Sub-team of " select name="parent" {
                     option value="" { "None" }
                     @for other in teams.iter().filter(|other| other.id != team_id) {
@@ -1139,38 +1177,38 @@ async fn team_settings(State(tracker): State<Tracker>, Extension(ctx): Extension
                     }
                 } }
                 p.dim { "A parent team's issue list and team: filter include its sub-teams' issues." }
-                h3 { "Workflow" }
+                h2 { "Workflow" }
                 p.dim { "Rename the statuses to match how this team works. The status type behind each name stays the same, so filters, cycles and progress keep working." }
-                div.props {
+                div.props.states {
                     @for (status, name) in &states {
-                        label { (status_icon(status)) " " (status_name(status)) input name={ "state_" (status) } value=(name) maxlength="40"; }
+                        label title=(status_name(status)) { (status_icon(status)) input name={ "state_" (status) } value=(name) placeholder=(status_name(status)) aria-label=(status_name(status)) maxlength="40"; }
                     }
                 }
-                h3 { "Estimates" }
+                h2 { "Estimates" }
                 label { "Scale " select name="estimates" {
                     option value="" selected[estimates.is_empty()] { "Free points" }
                     @for (name, points) in store::SCALES {
                         option value=(name) selected[estimates == name] { (name) " (" (points.iter().map(|(_, label)| *label).collect::<Vec<_>>().join(", ")) ")" }
                     }
                 } }
-                h3 { "SLAs" }
+                h2 { "SLAs" }
                 label { input type="checkbox" name="sla" value="1" checked[sla]; " Urgent issues must be done in " (store::sla_hours(1).unwrap_or(0)) " hours and high ones in " (store::sla_hours(2).unwrap_or(0) / 24) " days" }
-                h3 { "Triage rules" }
+                h2 { "Triage rules" }
                 p.dim { "One rule per line: a filter, then what to set on new Triage issues that match it. The first matching rule applies. Actions are assignee:, priority:, label: (adds) and team: (moves)." }
                 textarea name="triage_rules" rows="4" placeholder="label:bug priority:urgent => assignee:alice team:OPS" { (rules) }
-                h3 { "Automations" }
+                h2 { "Automations" }
                 label { "Auto-close triage, backlog and todo issues not updated for " (months("auto_close", close)) }
                 label { "Auto-archive done and cancelled issues closed for " (months("auto_archive", archive)) }
-                h3 { "Privacy" }
+                h2 { "Privacy" }
                 label { input type="checkbox" name="private" value="1" checked[private]; " Private team: only members and workspace owners see its issues" }
                 div.props {
                     @for person in &who.0 {
                         label { input type="checkbox" name="member" value=(person.id) checked[members.contains(&person.id)]; " @" (person.handle()) }
                     }
                 }
-                h3 { "Import" }
+                h2 { "Import" }
                 p { a href={ "import?team=" (team.prefix) } { "Import issues from Jira, Asana, Shortcut or a CSV" } }
-                h3 { "Intake form" }
+                h2 { "Intake form" }
                 label { input type="checkbox" name="intake" value="1" checked[!intake.is_empty()]; " Public form anyone with the link can use to file a request into Triage" }
                 @if !intake.is_empty() {
                     p { a href=(tracker.shell.url(&format!("/forms/{intake}"))) { (tracker.shell.url(&format!("/forms/{intake}"))) } }

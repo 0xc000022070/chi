@@ -14,7 +14,10 @@ use tower::Layer;
 use crate::{
     Ctx, Failure, Pending, Role, Shell, client_ip, now, oauth, scim, secret, sha256_hex, sso,
     store::{self, Joined, Joiner, SessionUser},
-    ui::{APPS, REPO_KINDS, app_icon, app_of, enabled, glyph, hub_page, org_page, repo_glyph},
+    ui::{
+        APPS, REPO_KINDS, app_icon, app_of, empty, enabled, glyph, hub_page, org_page, path,
+        repo_glyph,
+    },
     url_encode,
 };
 
@@ -383,9 +386,9 @@ async fn unpin(
 async fn customize(Extension(ctx): Extension<Ctx>) -> axum::response::Html<String> {
     org_page(
         &ctx,
-        "customize",
+        "Customize",
         html! {
-            h1 { @if ctx.welcome { "What do you mostly do here?" } @else { "Customize" } }
+            @if ctx.welcome { h1 { "What do you mostly do here?" } } @else { header.head { h1 { "Customize" } } }
             p.dim.focus { "This picks which apps you see. It hides noise, it does not change what you are allowed to open." }
             form.focus.welcome[ctx.welcome] method="post" action="customize" {
                 div.choices {
@@ -454,27 +457,32 @@ async fn home(
         .await?;
     let admin = user.admin && user.provider.is_none();
     Ok(hub_page(
-        "orgs",
+        "Your orgs",
         true,
         html! {
-            h1 { "Your orgs" }
-            p.dim { (user.email) }
-            @if orgs.is_empty() { p.dim { "You have no access to any org yet. Ask an owner for an invite." } }
-            @for (org, role) in &orgs {
-                a.row href={ "/" (org.slug) "/" } {
-                    strong { (org.name) }
-                    span { "/" (org.slug) " · " (role.as_str()) }
-                }
-            }
-            @if admin {
-                p { a href="/agents/accounts" { "agent accounts" } }
-                details.add {
-                    summary { "New org" }
-                    form.stack method="post" action="/orgs" {
-                        label { "Name" input name="name" required; }
-                        label { "Slug" input name="slug" required pattern="[a-z0-9-]+"; }
-                        button { "create" }
+            div.gate {
+                h1 { "Your orgs" }
+                p.dim { "Signed in as " (user.email) }
+                @if orgs.is_empty() { (empty("teams", "No orgs yet", "Ask an owner for an invite link.")) } @else {
+                    div.box {
+                        @for (org, role) in &orgs {
+                            a.item href={ "/" (org.slug) "/" } {
+                                i.mark { (org.name.chars().take(1).collect::<String>().to_uppercase()) }
+                                span.title { strong { (org.name) } small { (format!("{role:?}")) } }
+                            }
+                        }
                     }
+                }
+                @if admin {
+                    details.add {
+                        summary { "New org" }
+                        form.stack method="post" action="/orgs" {
+                            label { "Name" input name="name" required; }
+                            label { "Address" input name="slug" required pattern="[a-z0-9-]+" placeholder="acme"; }
+                            button.primary { "Create org" }
+                        }
+                    }
+                    a.dim href="/agents/accounts" { "Agent accounts" }
                 }
             }
         },
@@ -544,20 +552,22 @@ async fn login_form(
         .await?;
     let query = format!("next={}", url_encode(&target.next));
     Ok(hub_page(
-        "sign in",
+        "Sign in",
         signed_in,
         html! {
-            h1 { "Sign in" }
-            @if !notice.is_empty() { p.error { (notice) } }
-            @for provider in &providers {
-                a.button href=(format!("/sso/{}?{query}", provider.id)) { "Continue with " (provider.name) }
-            }
-            @if !providers.is_empty() { p.or { "or" } }
-            form.stack method="post" action="/login" {
-                input type="hidden" name="next" value=(target.next);
-                label { "Email" input type="email" name="email" autocomplete="username" required; }
-                label { "Password" input type="password" name="password" autocomplete="current-password" required; }
-                button.primary { "Sign in" }
+            div.gate {
+                h1 { "Sign in to chi" }
+                @if !notice.is_empty() { p.error { (notice) } }
+                @for provider in &providers {
+                    a.button href=(format!("/sso/{}?{query}", provider.id)) { "Continue with " (provider.name) }
+                }
+                @if !providers.is_empty() { p.or { "or" } }
+                form.stack method="post" action="/login" {
+                    input type="hidden" name="next" value=(target.next);
+                    label { "Email" input type="email" name="email" autocomplete="username" required autofocus; }
+                    label { "Password" input type="password" name="password" autocomplete="current-password" required; }
+                    button.primary { "Sign in" }
+                }
             }
         },
     )
@@ -678,21 +688,24 @@ async fn invite_page(
         ));
     }
     Ok(hub_page(
-        "invite",
+        "Invite",
         visit.user.is_some(),
         html! {
-            h1 { "You are invited" }
-            form.stack method="post" {
-                @if let Some(user) = visit.native() {
-                    p { "Accept as " b { (user.email) } "?" }
-                } @else {
-                    label { "Email" input type="email" name="email" autocomplete="username" required; }
-                    label {
-                        "Password, " (MIN_PASSWORD) "+ characters"
-                        input type="password" name="password" autocomplete="new-password" minlength=(MIN_PASSWORD) required;
+            div.gate {
+                h1 { "You are invited" }
+                form.stack method="post" {
+                    @if let Some(user) = visit.native() {
+                        p.dim { "You are signed in as " b { (user.email) } "." }
+                    } @else {
+                        p.dim { "Create your account to accept the invite." }
+                        label { "Email" input type="email" name="email" autocomplete="username" required; }
+                        label {
+                            "Password, " (MIN_PASSWORD) "+ characters"
+                            input type="password" name="password" autocomplete="new-password" minlength=(MIN_PASSWORD) required;
+                        }
                     }
+                    button.primary { "Accept invite" }
                 }
-                button.primary { "Accept invite" }
             }
         },
     )
@@ -875,15 +888,15 @@ async fn sso_callback(
 
 fn role_options(current: &str) -> Markup {
     html! {
-        @for role in ["viewer", "maintainer", "owner"] {
-            option value=(role) selected[role == current] { (role) }
+        @for role in [Role::Viewer, Role::Maintainer, Role::Owner] {
+            option value=(role.as_str()) selected[role.as_str() == current] { (format!("{role:?}")) }
         }
     }
 }
 
 fn kind_options(current: &str) -> Markup {
     html! {
-        option value="" { "other" }
+        option value="" { "Other" }
         @for (kind, _) in REPO_KINDS {
             option value=(kind) selected[kind == current] { (kind) }
         }
@@ -892,44 +905,43 @@ fn kind_options(current: &str) -> Markup {
 
 fn repos_section(repos: &[store::Repo], maintainer: bool) -> Markup {
     html! {
-        h2 { "Repos" }
-        p.dim { "Codebases that upload builds. Each one has its own upload token." }
-        @if repos.is_empty() { p.dim { "None yet." } }
-        @for repo in repos {
-            @let about = if repo.url.is_empty() { repo.kind.as_str() } else { repo.url.as_str() };
-            @if maintainer {
-                details.row {
-                    summary {
-                        (glyph(repo_glyph(&repo.kind)))
-                        div { strong { (repo.name) } span { (about) } }
-                        span.dim { "edit" }
-                    }
-                    form.stack method="post" action=(format!("settings/repos/{}", repo.id)) {
-                        label { "Type" select name="kind" { (kind_options(&repo.kind)) } }
-                        label { "URL" input name="url" value=(repo.url) placeholder="https://github.com/org/repo"; }
-                        label {
-                            "Pipeline flake, {rev} becomes the built commit"
-                            input name="pipeline" value=(repo.pipeline) placeholder="github:org/repo/{rev}";
+        section {
+            header {
+                div { h2 { "Repos" } p.dim { "Codebases that upload builds. Each one has its own upload token." } }
+                @if maintainer {
+                    details.display {
+                        summary { "Add repo" }
+                        form method="post" action="settings/repos" {
+                            label { "Name" input name="name" required; }
+                            label { "Type" select name="kind" { (kind_options("")) } }
+                            label { "URL" input name="url" placeholder="https://github.com/org/repo"; }
+                            button.primary { "Add repo" }
                         }
-                        div.actions {
-                            button { "save" }
-                            button formaction=(format!("settings/repos/{}/token", repo.id)) { "new upload token" }
-                        }
-                        p.dim { "A new upload token replaces the current one." }
                     }
                 }
-            } @else {
-                div.row { strong { (glyph(repo_glyph(&repo.kind))) (repo.name) } span { (about) } }
             }
-        }
-        @if maintainer {
-            details.add {
-                summary { "Add a repo" }
-                form.stack method="post" action="settings/repos" {
-                    label { "Name" input name="name" required; }
-                    label { "Type" select name="kind" { (kind_options("")) } }
-                    label { "URL" input name="url" placeholder="https://github.com/org/repo"; }
-                    button { "add repo" }
+            div.box {
+                @if repos.is_empty() { p.item.dim { "No repos yet." } }
+                @for repo in repos {
+                    div.item {
+                        (glyph(repo_glyph(&repo.kind)))
+                        span.title { strong { (repo.name) } small { (if repo.url.is_empty() { &repo.kind } else { &repo.url }) } }
+                        @if maintainer {
+                            details.display.wide {
+                                summary { "Edit" }
+                                form method="post" action=(format!("settings/repos/{}", repo.id)) {
+                                    label { "Type" select name="kind" { (kind_options(&repo.kind)) } }
+                                    label { "URL" input name="url" value=(repo.url) placeholder="https://github.com/org/repo"; }
+                                    label {
+                                        "Pipeline flake, {rev} becomes the built commit"
+                                        input name="pipeline" value=(repo.pipeline) placeholder="github:org/repo/{rev}";
+                                    }
+                                    button.primary { "Save" }
+                                    button formaction=(format!("settings/repos/{}/token", repo.id)) title="Replaces the current token" { "New upload token" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -938,26 +950,38 @@ fn repos_section(repos: &[store::Repo], maintainer: bool) -> Markup {
 
 fn members_section(members: &[store::Member], owner: bool) -> Markup {
     html! {
-        h2 { "Members" }
-        p.dim { "Suite admins reach every org without being listed here." }
-        @for member in members {
-            div.row {
-                strong { (member.email) }
+        section {
+            header {
+                div { h2 { "Members" } p.dim { "Suite admins reach every org without being listed here." } }
                 @if owner {
-                    form.inline method="post" action="settings/members" {
-                        input type="hidden" name="user_id" value=(member.user_id);
-                        select name="role" aria-label="Role" { (role_options(&member.role)) option value="" { "remove" } }
-                        " " button { "save" }
+                    details.display {
+                        summary { "Invite" }
+                        form method="post" action="settings/invites" {
+                            label { "Role" select name="role" { (role_options("viewer")) } }
+                            button.primary { "Create invite link" }
+                        }
                     }
-                } @else { span { (member.role) } }
+                }
             }
-        }
-        @if owner {
-            details.add {
-                summary { "Invite someone" }
-                form.stack method="post" action="settings/invites" {
-                    label { "Role" select name="role" { (role_options("viewer")) } }
-                    button { "create invite link" }
+            div.box {
+                @for member in members {
+                    div.item {
+                        span.title { strong { (member.email) } }
+                        @if owner {
+                            form.auto method="post" action="settings/members" {
+                                input type="hidden" name="user_id" value=(member.user_id);
+                                select name="role" aria-label={ "role of " (member.email) } { (role_options(&member.role)) }
+                                noscript { button { "Save" } }
+                            }
+                            details.display {
+                                summary aria-label={ "options for " (member.email) } { (app_icon("more")) }
+                                form.pop method="post" action="settings/members" {
+                                    input type="hidden" name="user_id" value=(member.user_id);
+                                    button.danger name="role" value="" { "Remove from org" }
+                                }
+                            }
+                        } @else { span.dim { (member.role) } }
+                    }
                 }
             }
         }
@@ -966,30 +990,33 @@ fn members_section(members: &[store::Member], owner: bool) -> Markup {
 
 fn providers_section(providers: &[store::Provider]) -> Markup {
     html! {
-        h2 { "Sign-in providers" }
-        p.dim { "Other services whose accounts can sign in to this org." }
-        @for provider in providers {
-            div.row {
-                strong { (provider.name) }
-                span { (provider.issuer) } " "
-                form.inline method="post" action=(format!("settings/providers/{}/delete", provider.id)) {
-                    button { "remove" }
-                }
-            }
-        }
-        details.add {
-            summary { "Add a provider" }
-            form.stack method="post" action="settings/providers" {
-                label { "Name shown on the sign-in page" input name="name" required; }
-                label { "Issuer URL" input name="issuer" placeholder="https://…" required; }
-                label {
-                    "Roles"
-                    select name="trusted" {
-                        option value="0" { "its users are always viewers" }
-                        option value="1" { "its users keep the role they are given here" }
+        section {
+            header {
+                div { h2 { "Sign-in providers" } p.dim { "Other services whose accounts can sign in to this org." } }
+                details.display.wide {
+                    summary { "Add provider" }
+                    form method="post" action="settings/providers" {
+                        label { "Name shown on the sign-in page" input name="name" required; }
+                        label { "Issuer URL" input name="issuer" placeholder="https://…" required; }
+                        label {
+                            "Roles"
+                            select name="trusted" {
+                                option value="0" { "Its users are always viewers" }
+                                option value="1" { "Its users keep the role they are given here" }
+                            }
+                        }
+                        button.primary { "Add provider" }
                     }
                 }
-                button { "add provider" }
+            }
+            div.box {
+                @if providers.is_empty() { p.item.dim { "Only email and password for now." } }
+                @for provider in providers {
+                    div.item {
+                        span.title { strong { (provider.name) } small { (provider.issuer) } }
+                        form method="post" action=(format!("settings/providers/{}/delete", provider.id)) { button.danger { "Remove" } }
+                    }
+                }
             }
         }
     }
@@ -1033,15 +1060,17 @@ async fn audit_log(
         .await?;
     Ok(org_page(
         &ctx,
-        "settings",
+        "Settings",
         html! {
-            h1 { a href=(ctx.href("/settings")) { "Settings" } " › Audit log" }
-            form method="get" {
-                label.dim { "action " select name="action" {
-                    option value="" { "all" }
-                    @for name in AUDIT_ACTIONS { option value=(name) selected[name == filter.action] { (name) } }
-                } }
-                " " button { "filter" }
+            header.head {
+                (path("settings", "settings", "Settings", "Audit log"))
+                form.auto method="get" action="settings/audit" {
+                    select name="action" aria-label="action" {
+                        option value="" { "All actions" }
+                        @for name in AUDIT_ACTIONS { option value=(name) selected[name == filter.action] { (name) } }
+                    }
+                    noscript { button { "Filter" } }
+                }
             }
             table {
                 thead { tr { th { "When" } th { "Who" } th { "Action" } th { "Detail" } th { "IP" } } }
@@ -1051,7 +1080,7 @@ async fn audit_log(
                     }
                 }
             }
-            @if entries.is_empty() { p.dim { "Nothing recorded yet." } }
+            @if entries.is_empty() { (empty("activity", "Nothing recorded yet", "Sign-ins, member changes and token rotations show up here.")) }
         },
     )
     .into_response())
@@ -1080,19 +1109,25 @@ async fn settings(
     let owner = ctx.role >= Role::Owner;
     Ok(org_page(
         &ctx,
-        "settings",
+        "Settings",
         html! {
-            h1 { "Settings" }
-            p.dim { (ctx.email) " · " (ctx.role.as_str()) }
-            (repos_section(&repos, ctx.role >= Role::Maintainer))
-            (members_section(&members, owner))
-            @if owner {
-                (providers_section(&providers))
-                h2 { "SCIM provisioning" }
-                p.dim { "Lets Okta, Entra ID or another identity provider add and remove members. Base URL " code { (shell.url("/scim/v2")) } ". Deactivated users lose access; owners are never removed this way." }
-                form.inline method="post" action="settings/scim" { button { @if provisioning { "new token" } @else { "enable" } } }
-                @if provisioning { " " form.inline method="post" action="settings/scim/delete" { button { "disable" } } }
-                p { a href=(ctx.href("/settings/audit")) { "Audit log" } }
+            header.head { h1 { "Settings" } @if owner { a.button.ghost href="settings/audit" { "Audit log" } } }
+            div.panels {
+                (repos_section(&repos, ctx.role >= Role::Maintainer))
+                (members_section(&members, owner))
+                @if owner {
+                    (providers_section(&providers))
+                    section {
+                        header { div { h2 { "SCIM provisioning" } p.dim { "Lets Okta, Entra ID or another identity provider add and remove members. Deactivated users lose access; owners are never removed this way." } } }
+                        div.box {
+                            div.item {
+                                span.title { strong { (if provisioning { "Enabled" } else { "Disabled" }) } small { (shell.url("/scim/v2")) } }
+                                form method="post" action="settings/scim" { button { (if provisioning { "New token" } else { "Enable" }) } }
+                                @if provisioning { form method="post" action="settings/scim/delete" { button.danger { "Disable" } } }
+                            }
+                        }
+                    }
+                }
             }
         },
     )
@@ -1139,11 +1174,14 @@ pub(crate) fn once(ctx: &Ctx, title: &str, label: &str, value: &str) -> Response
         ctx,
         title,
         html! {
-            h1 { (title) }
-            p { (label) }
-            pre { (value) }
-            p.dim { "Shown once. Copy it now." }
-            a href="settings" { "back to settings" }
+            header.head { (path("settings", "settings", "Settings", title)) }
+            div.panels {
+                section {
+                    header { div { h2 { (label) } p.dim { "Shown once. Copy it now." } } }
+                    div.box { div.item { code.title { (value) } button type="button" data-copy=(value) { "Copy" } } }
+                    a.dim href="settings" { "Back to settings" }
+                }
+            }
         },
     )
     .into_response()

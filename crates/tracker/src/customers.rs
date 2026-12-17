@@ -7,12 +7,13 @@ use axum::{
 use maud::html;
 use rusqlite::{Connection, OptionalExtension, Result};
 use serde::Deserialize;
-use shell::{Ctx, Failure, Role, ago, autolink, markdown, now, org_page};
+use shell::{Ctx, Failure, Role, ago, empty, markdown, now, org_page, path, thousands};
 
 use crate::{
     Tracker,
     store::{self, Problem},
-    ui::{badge, people_select},
+    ui::people_select,
+    work::status_icon,
 };
 
 pub struct Customer {
@@ -164,27 +165,29 @@ async fn list(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) ->
         &ctx,
         "Customers",
         html! {
-            header.head { h1 { "Customers" } }
-            div.table data-live="issues" {
-                div.thead.customers { span { "Name" } span { "Tier" } span { "Revenue" } span { "Requests" } span { "Open issues" } }
-                @if all.is_empty() { p.empty { "No customers yet. File a customer request from any issue, or add a customer here." } }
-                @for c in &all {
-                    a.trow.customers href={ "customers/" (c.id) } {
-                        span { strong { (c.name) } }
-                        span.dim { (c.tier) }
-                        span.dim { @if c.revenue > 0 { "$" (c.revenue) } }
-                        span.dim { (c.requests) }
-                        span.dim { (c.open) }
+            header.head {
+                h1 { "Customers" }
+                @if ctx.role >= Role::Maintainer {
+                    details.display {
+                        summary { "New customer" }
+                        form method="post" action="customers" {
+                            label { "Name " input name="name" required placeholder="Acme"; }
+                            label { "Domain " input name="domain" placeholder="acme.com"; }
+                            button.primary { "Create customer" }
+                        }
                     }
                 }
             }
-            @if ctx.role >= Role::Maintainer {
-                details.add {
-                    summary { "New customer" }
-                    form.inline method="post" action="customers" {
-                        input name="name" required placeholder="Customer name" aria-label="name";
-                        " " input name="domain" placeholder="acme.com" aria-label="domain";
-                        " " button { "Add customer" }
+            @if all.is_empty() { (empty("customers", "No customers yet", "File a customer request from any issue, or add a customer here.")) }
+            div.table data-live="issues" {
+                @if !all.is_empty() { div.thead.customers { span { "Name" } span { "Tier" } span { "Revenue" } span { "Requests" } span { "Open issues" } } }
+                @for c in &all {
+                    a.trow.customers href={ "customers/" (c.id) } {
+                        span { strong { (c.name) } @if !c.domain.is_empty() { small { (c.domain) } } }
+                        span { @if !c.tier.is_empty() { span.chip { (c.tier) } } }
+                        span.dim { (if c.revenue > 0 { format!("${}", thousands(c.revenue)) } else { "—".to_owned() }) }
+                        span.dim { (c.requests) }
+                        span.dim { (c.open) }
                     }
                 }
             }
@@ -220,43 +223,38 @@ async fn show(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Pa
         .await?;
     let customer = customer.ok_or_else(Failure::not_found)?;
     let who = tracker.people(org_id).await?;
+    let can = ctx.role >= Role::Maintainer;
     Ok(org_page(
         &ctx,
         &customer.name,
         html! {
-            p.dim { a href="customers" { "Customers" } " › " (customer.name) @if !customer.domain.is_empty() { " · " (customer.domain) } }
-            h1 { (customer.name) }
-            p.dim {
-                @if !customer.tier.is_empty() { "Tier " (customer.tier) " · " }
-                @if customer.revenue > 0 { "$" (customer.revenue) " revenue · " }
-                @if customer.size > 0 { (customer.size) " people · " }
-                @if customer.owner.is_some() { "owner @" (who.name(customer.owner)) " · " }
-                (customer.requests) " requests, " (customer.open) " open"
-            }
-            @if ctx.role >= Role::Maintainer {
-                details {
-                    summary.dim { "edit customer" }
-                    form.plan method="post" action={ "customers/" (customer.id) } {
-                        label { "name " input name="name" value=(customer.name) required; }
-                        div.props {
-                            label { "Domain " input name="domain" value=(customer.domain) placeholder="acme.com"; }
-                            label { "Tier " input name="tier" list="tiers" value=(customer.tier) placeholder="Enterprise"; }
+            header.head { (path("customers", "customers", "Customers", &customer.name)) }
+            div.split.doc data-live="issues" {
+                div { h1 { (customer.name) } p.dim { (customer.requests) (if customer.requests == 1 { " request, " } else { " requests, " }) (customer.open) " on open issues" } }
+                aside {
+                    h3 { "Properties" }
+                    form.auto method="post" action={ "customers/" (customer.id) } {
+                        fieldset.props disabled[!can] {
+                            label.prop { span { "Name" } input name="name" value=(customer.name) required; }
+                            label.prop { span { "Domain" } input name="domain" value=(customer.domain) placeholder="acme.com"; }
+                            label.prop { span { "Tier" } input name="tier" list="tiers" value=(customer.tier) placeholder="Enterprise"; }
                             datalist id="tiers" { @for t in &tiers { option value=(t) {} } }
-                            label { "Revenue " input name="revenue" type="number" min="0" value=(customer.revenue); }
-                            label { "Size " input name="size" type="number" min="0" value=(customer.size); }
-                            label { "Owner " (people_select("owner", &who, customer.owner, None)) }
+                            label.prop { span { "Revenue" } input name="revenue" type="number" min="0" value=(customer.revenue); }
+                            label.prop { span { "People" } input name="size" type="number" min="0" value=(customer.size); }
+                            label.prop { span { "Owner" } (people_select("owner", &who, customer.owner, None)) }
                         }
-                        button { "save" }
+                        noscript { button { "Save" } }
                     }
                 }
-            }
-            div data-live="issues" {
-                @if requests.is_empty() { p.empty { "No requests yet." } }
-                @for r in &requests {
-                    @if let Some(issue) = issues.iter().find(|issue| issue.id == r.issue_id) {
-                        div.frame {
-                            span.dim { (autolink(&issue.identifier())) " " (issue.title) " " (badge(&issue.status)) @if r.author.is_some() { " · @" (who.name(r.author)) } " · " (ago(r.created_at)) }
-                            @if !r.body.is_empty() { div.md { (markdown(&r.body)) } }
+                div {
+                    h2 { "Requests" }
+                    @if requests.is_empty() { (empty("customers", "No requests yet", "File one from the issue the customer asked for.")) }
+                    @for r in &requests {
+                        @if let Some(issue) = issues.iter().find(|issue| issue.id == r.issue_id) {
+                            article.said {
+                                header { (status_icon(&issue.status)) a href={ "issues/" (issue.identifier()) } { span.dim { (issue.identifier()) } " " strong { (issue.title) } } span.dim.end { @if r.author.is_some() { (who.name(r.author)) " · " } (ago(r.created_at)) } }
+                                @if !r.body.is_empty() { div.md { (markdown(&r.body)) } }
+                            }
                         }
                     }
                 }

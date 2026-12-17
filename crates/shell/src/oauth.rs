@@ -212,9 +212,10 @@ async fn authorize_page(
         );
     };
     let page = hub_page(
-        "connect",
+        "Connect",
         true,
         html! {
+            div.gate {
             h1 { "Connect " (name) }
             p { (name) " wants to act as " b { (user.email) } " in the orgs you can reach: read issues, errors, builds and docs, and change them with your role." }
             p.dim { "You will be sent back to " (host(&request.redirect_uri)) ". Viewers stay read-only." }
@@ -229,6 +230,7 @@ async fn authorize_page(
                     button.primary name="decision" value="allow" { "Allow" }
                     button name="decision" value="deny" { "Deny" }
                 }
+            }
             }
         },
     );

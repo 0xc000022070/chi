@@ -7,12 +7,13 @@ use axum::{
 use maud::{Markup, html};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shell::{Ctx, Failure, Role, ago, markdown, org_page, url_encode};
+use shell::{Ctx, Failure, Role, app_icon, day, empty, markdown, org_page, path, url_encode, when};
 
 use crate::{
     Tracker,
     store::{self, Project, ProjectFields},
-    ui::row,
+    ui::status_name,
+    work::{avatar, line, meter, progress},
 };
 
 pub fn routes() -> Router<Tracker> {
@@ -33,25 +34,24 @@ pub fn routes() -> Router<Tracker> {
         .route("/search.json", get(search))
 }
 
-fn progress(done: i64, total: i64) -> Markup {
-    let percent = if total == 0 { 0 } else { done * 100 / total };
-    html! { div.bar title={ (done) " of " (total) " done" } { i style={ "width:" (percent) "%" } {} } span.dim { (done) "/" (total) " done" } }
+fn percent(done: i64, total: i64) -> i64 {
+    if total == 0 { 0 } else { done * 100 / total }
 }
 
 fn project_form(project: Option<&Project>, who: &crate::People, repos: &[shell::Repo]) -> Markup {
     let text = |get: fn(&Project) -> &str| project.map(get).unwrap_or("");
     html! {
-        label { "name " input name="name" required value=(text(|p| &p.name)); }
-        label { "issue prefix, e.g. CHI " input name="prefix" required pattern="[A-Za-z][A-Za-z0-9]{0,9}" value=(text(|p| &p.prefix)); }
-        label { "description " textarea name="description" rows="4" { (text(|p| &p.description)) } }
-        label { "status " select name="status" { @for status in store::PROJECT_STATUSES { option selected[project.is_some_and(|p| p.status == status)] { (status) } } } }
-        label { "lead " select name="lead" {
-            option value="" { "nobody" }
+        label { "Name " input name="name" required value=(text(|p| &p.name)); }
+        label { "Issue prefix " input name="prefix" required placeholder="CHI" pattern="[A-Za-z][A-Za-z0-9]{0,9}" value=(text(|p| &p.prefix)); }
+        label { "Description " textarea name="description" rows="4" { (text(|p| &p.description)) } }
+        label { "Status " select name="status" { @for status in store::PROJECT_STATUSES { option value=(status) selected[project.is_some_and(|p| p.status == status)] { (status_name(status)) } } } }
+        label { "Lead " select name="lead" {
+            option value="" { "Nobody" }
             @for person in who.0.iter().filter(|person| !person.agent) { option value=(person.handle()) selected[project.is_some_and(|p| p.lead == Some(person.id))] { (person.handle()) } }
         } }
-        label { "target date " input name="target_date" type="date" value=(text(|p| &p.target_date)); }
-        label { "repository " select name="repo" {
-            option value="" { "none" }
+        label { "Target date " input name="target_date" type="date" value=(text(|p| &p.target_date)); }
+        label { "Repository " select name="repo" {
+            option value="" { "None" }
             @for repo in repos { option value=(repo.id) selected[project.is_some_and(|p| p.repo_id == Some(repo.id))] { (repo.name) } }
         } }
     }
@@ -70,23 +70,27 @@ async fn projects(
     let repos = tracker.shell.repos(org_id).await?;
     Ok(org_page(
         &ctx,
-        "projects",
+        "Teams",
         html! {
-            h1 { "Teams" }
-            div data-live="issues" {
-                @if projects.is_empty() { p.dim { "No projects yet. A project owns its issues and their prefix." } }
-                @for p in &projects {
-                    a.row href={ "projects/" (p.prefix) } {
-                        strong { span.dim { (p.prefix) } " " (p.name) }
-                        span { span class={ "badge " (p.status) } { (p.status) } @if p.lead.is_some() { " · lead @" (who.name(p.lead)) } @if !p.target_date.is_empty() { " · target " (p.target_date) } }
-                        (progress(p.done, p.total))
+            header.head {
+                h1 { "Teams" }
+                @if ctx.role >= Role::Maintainer {
+                    details.display.wide open[projects.is_empty()] {
+                        summary { "New team" }
+                        form method="post" action="projects" { (project_form(None, &who, &repos)) button.primary { "Create team" } }
                     }
                 }
             }
-            @if ctx.role >= Role::Maintainer {
-                details.add open[projects.is_empty()] {
-                    summary { "new project" }
-                    form.stack method="post" action="projects" { (project_form(None, &who, &repos)) button.primary { "create project" } }
+            div data-live="issues" {
+                @if projects.is_empty() { (empty("projects", "No teams yet", "A team owns its issues and their prefix, like CHI-12.")) }
+                @for p in &projects {
+                    div.line.tall {
+                        span.chip { (p.prefix) }
+                        a.title href={ "projects/" (p.prefix) } { b { (p.name) } small { (status_name(&p.status)) @if !p.target_date.is_empty() { " · target " (day(&p.target_date)) } } }
+                        (meter(percent(p.done, p.total)))
+                        span.num { (p.done) "/" (p.total) }
+                        (avatar(&who, p.lead))
+                    }
                 }
             }
         },
@@ -227,64 +231,73 @@ async fn project(
         &ctx,
         &project.name,
         html! {
-            div data-live="issues" {
-                p.dim { a href="projects" { "projects" } " · " (project.prefix) }
-                h1 { (project.name) }
-                p { span class={ "badge " (project.status) } { (project.status) }
-                    @if project.lead.is_some() { " lead @" (who.name(project.lead)) }
-                    @if !project.target_date.is_empty() { " · target " (project.target_date) }
-                    @if let Some(repo) = repos.iter().find(|repo| Some(repo.id) == project.repo_id) { " · " a href=(repo.url) { (repo.name) } } }
-                (progress(project.done, project.total))
-                @if !project.description.is_empty() { div.md { (markdown(&project.description)) } }
-                p { a href={ "issues?q=" (url_encode(&format!("project:{}", project.prefix))) "&layout=board" } { "board" } " · "
-                    a href={ "issues/new?project=" (project.prefix) } { "new issue" } " · "
-                    a href={ "docs/new?project=" (project.prefix) } { "new document" } }
-
-                h2 { "Milestones" }
-                @for m in &milestones {
-                    div.frame {
-                        a href={ "issues?q=" (url_encode(&format!("project:{} milestone:\"{}\"", project.prefix, m.name))) } { strong { (m.name) } }
-                        @if !m.target_date.is_empty() { span.dim { " · target " (m.target_date) } }
-                        (progress(m.done, m.total))
-                        @if !m.description.is_empty() { div.md { (markdown(&m.description)) } }
-                        @if can {
-                            details { summary.dim { "edit" }
-                                form method="post" action={ "projects/" (project.prefix) "/milestones" } {
-                                    input type="hidden" name="id" value=(m.id);
-                                    label { "name " input name="name" value=(m.name) required; }
-                                    label { "target date " input name="target_date" type="date" value=(m.target_date); }
-                                    label { "description " textarea name="description" rows="3" { (m.description) } }
-                                    button { "save" }
-                                }
-                            }
-                        }
+            header.head {
+                (path("projects", "projects", "Teams", &project.name))
+                div.actions {
+                    a.button.ghost href={ "team/" (project.prefix) } { "Issues" }
+                    @if can {
+                        details.display.wide { summary { "Edit" } form method="post" action={ "projects/" (project.prefix) } { (project_form(Some(&project), &who, &repos)) button.primary { "Save" } } }
+                        a.button.primary href={ "issues/new?project=" (project.prefix) } data-key="c" { "New issue" }
                     }
                 }
-                @if can {
-                    details.add { summary { "new milestone" }
-                        form method="post" action={ "projects/" (project.prefix) "/milestones" } {
-                            label { "name " input name="name" required; }
-                            label { "target date " input name="target_date" type="date"; }
-                            label { "description " textarea name="description" rows="3" {} }
-                            button { "add milestone" }
-                        }
+            }
+            div.split.doc data-live="issues" {
+                div {
+                    h1 { (project.name) }
+                    @if !project.description.is_empty() { div.md { (markdown(&project.description)) } }
+                }
+                aside {
+                    h3 { "Progress" }
+                    (progress(project.done, project.total, percent(project.done, project.total)))
+                    dl {
+                        dt { "key" } dd { (project.prefix) }
+                        dt { "status" } dd { (status_name(&project.status)) }
+                        dt { "lead" } dd { @if project.lead.is_some() { (avatar(&who, project.lead)) (who.name(project.lead)) } @else { span.dim { "Nobody" } } }
+                        @if !project.target_date.is_empty() { dt { "target" } dd { (day(&project.target_date)) } }
+                        @if let Some(repo) = repos.iter().find(|repo| Some(repo.id) == project.repo_id) { dt { "repository" } dd { a href=(repo.url) { (repo.name) } } }
                     }
                 }
+                div {
+                    div.head { h2 { "Milestones" } }
+                    @for m in &milestones { (milestone(m, &project.prefix, can)) }
+                    @if can { details.add { summary { "Add milestone" } (milestone_form(None, &project.prefix)) } }
 
-                h2 { "Documents" }
-                @for d in &docs { a.row href={ "docs/" (d.id) } { strong { (d.title) } span { "@" (who.name(d.author)) " · " (ago(d.updated_at)) } } }
+                    h2 { "Documents" }
+                    @for d in &docs { (doc_line(d, &who)) }
+                    @if can { a.more href={ "docs/new?project=" (project.prefix) } { "New document" } }
 
-                h2 { "Open issues" }
-                @for issue in &open { (row(issue, &who)) }
-
-                @if can {
-                    details.add { summary { "edit project" }
-                        form.stack method="post" action={ "projects/" (project.prefix) } { (project_form(Some(&project), &who, &repos)) button.primary { "save" } }
-                    }
+                    h2 { "Open issues " span.dim { (open.len()) } }
+                    @for issue in &open { (line(issue, &who, false)) }
                 }
             }
         },
     ))
+}
+
+fn milestone(m: &store::Milestone, prefix: &str, can: bool) -> Markup {
+    html! {
+        div.line.tall {
+            a.title href={ "issues?q=" (url_encode(&format!("project:{prefix} milestone:\"{}\"", m.name))) } {
+                b { (m.name) }
+                small { @if !m.target_date.is_empty() { "Target " (day(&m.target_date)) } @if !m.description.is_empty() { " · " (m.description) } }
+            }
+            (meter(percent(m.done, m.total)))
+            span.num { (m.done) "/" (m.total) }
+            @if can { details.display { summary aria-label="edit milestone" { (app_icon("more")) } (milestone_form(Some(m), prefix)) } }
+        }
+    }
+}
+
+fn milestone_form(m: Option<&store::Milestone>, prefix: &str) -> Markup {
+    html! {
+        form method="post" action={ "projects/" (prefix) "/milestones" } {
+            @if let Some(m) = m { input type="hidden" name="id" value=(m.id); }
+            label { "Name " input name="name" value=[m.map(|m| &m.name)] required; }
+            label { "Target date " input name="target_date" type="date" value=[m.map(|m| &m.target_date)]; }
+            label { "Description " textarea name="description" rows="3" { @if let Some(m) = m { (m.description) } } }
+            button.primary { "Save milestone" }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -359,28 +372,38 @@ async fn docs(
     let who = tracker.people(org_id).await?;
     Ok(org_page(
         &ctx,
-        "docs",
+        "Docs",
         html! {
-            h1 { "Documents" }
-            form method="get" action="docs" { input type="search" name="q" value=(query.q) placeholder="Search documents" aria-label="Search documents"; input type="hidden" name="project" value=(query.project); }
-            @if ctx.role >= Role::Maintainer { p { a href="docs/new" data-key="c" { "new document" } } }
+            header.head {
+                h1 { "Docs" }
+                @if ctx.role >= Role::Maintainer { a.button href="docs/new" data-key="c" { "New document" } }
+            }
+            form.toolbar method="get" action="docs" { input type="search" name="q" value=(query.q) placeholder="Search documents" aria-label="Search documents"; input type="hidden" name="project" value=(query.project); }
             div data-live="docs" {
-                @if docs.is_empty() { p.dim { "No documents." } }
-                @for d in &docs {
-                    a.row href={ "docs/" (d.id) } { strong { (d.title) } span { @if !d.project.is_empty() { (d.project) " · " } "@" (who.name(d.author)) " · " (ago(d.updated_at)) } }
-                }
+                @if docs.is_empty() { (empty("docs", if query.q.is_empty() { "No documents yet" } else { "No matches" }, "Specs, decisions and runbooks live here, in Markdown.")) }
+                @for d in &docs { (doc_line(d, &who)) }
             }
         },
     ))
 }
 
+fn doc_line(d: &store::Document, who: &crate::People) -> Markup {
+    html! {
+        div.line.tall {
+            (app_icon("docs"))
+            a.title href={ "docs/" (d.id) } { b { (d.title) } small { @if !d.project.is_empty() { (d.project) " · " } (who.name(d.author)) } }
+            span.when { (when(d.updated_at)) }
+        }
+    }
+}
+
 fn doc_form(action: &str, title: &str, body: &str, project: &str, projects: &[Project]) -> Markup {
     html! {
-        form method="post" action=(action) {
-            label { "title " input name="title" required value=(title); }
-            label { "project " select name="project" { option value="" { "none" } @for p in projects { option value=(p.prefix) selected[p.prefix.eq_ignore_ascii_case(project)] { (p.prefix) " · " (p.name) } } } }
-            label { "body (Markdown) " textarea.code name="body" rows="24" { (body) } }
-            button.primary { "save" }
+        form.plan method="post" action=(action) {
+            input.big name="title" required value=(title) placeholder="Document title" aria-label="title";
+            label { "Team " select name="project" { option value="" { "None" } @for p in projects { option value=(p.prefix) selected[p.prefix.eq_ignore_ascii_case(project)] { (p.prefix) " · " (p.name) } } } }
+            textarea name="body" rows="24" placeholder="Write in Markdown" aria-label="body" { (body) }
+            div.actions { button.primary { "Save document" } }
         }
     }
 }
@@ -398,8 +421,8 @@ async fn new_doc(
         .await?;
     Ok(org_page(
         &ctx,
-        "new document",
-        html! { h1 { "New document" } (doc_form("docs", "", "", &query.project, &projects)) },
+        "New document",
+        html! { header.head { (path("docs", "docs", "Docs", "New document")) } div.narrow { (doc_form("docs", "", "", &query.project, &projects)) } },
     ))
 }
 
@@ -475,11 +498,14 @@ async fn doc(
         &ctx,
         &doc.title,
         html! {
-            p.dim { a href="docs" { "docs" } @if !doc.project.is_empty() { " · " a href={ "projects/" (doc.project) } { (doc.project) } } " · @" (who.name(doc.author)) " · edited " (ago(doc.updated_at)) }
-            h1 { (doc.title) }
-            div.md data-live="docs" { (markdown(&doc.body)) }
-            @if ctx.role >= Role::Maintainer {
-                details { summary.dim data-key="e" { "edit" } (doc_form(&format!("docs/{id}"), &doc.title, &doc.body, &doc.project, &projects)) }
+            header.head { (path("docs", "docs", "Docs", &doc.title)) }
+            article.narrow data-live="docs" {
+                h1 { (doc.title) }
+                p.dim { @if !doc.project.is_empty() { a href={ "projects/" (doc.project) } { (doc.project) } " · " } (who.name(doc.author)) " · edited " (when(doc.updated_at)) }
+                div.md { (markdown(&doc.body)) }
+                @if ctx.role >= Role::Maintainer {
+                    details.edit.whole { summary data-key="e" { "Edit" } (doc_form(&format!("docs/{id}"), &doc.title, &doc.body, &doc.project, &projects)) }
+                }
             }
         },
     ))
@@ -504,45 +530,58 @@ async fn inbox(
     let who = tracker.people(org_id).await?;
     Ok(org_page(
         &ctx,
-        "inbox",
+        "Inbox",
         html! {
-            div.tabs data-live="issues inbox" {
-                a href="inbox" aria-current=[unread.then_some("page")] { "unread" }
-                a href="inbox?all=1" aria-current=[(!unread).then_some("page")] { "all" }
-            }
-            details {
-                summary.dim { "Notification settings" }
-                form method="post" action="inbox/settings" {
-                    @for (kind, name) in store::NOTICES {
-                        label { input type="checkbox" name=(kind) value="1" checked[!muted.iter().any(|m| m == kind)]; " " (name) }
-                        br;
-                    }
-                    button { "save" }
-                }
-            }
-            @if items.is_empty() { p.dim { "Nothing new." } }
-            @else { form method="post" action="inbox/read" { button { "mark all read" } } }
-            @for item in &items {
-                div.row {
-                    @if let Some((id, name)) = &item.plan { strong { a href={ "plans/" (id) } { (name) } } }
-                    @else { strong { a href={ "issues/" (item.issue) } { (item.issue) } " " (item.title) } }
-                    span { "@" (if item.actor.is_none() { "chi".to_owned() } else { who.name(item.actor) }) " " (item.text) " · " (ago(item.created_at)) }
-                    form.inline method="post" action="inbox/read" {
-                        input type="hidden" name="id" value=(item.id);
-                        @if item.read { button name="unread" value="1" { "mark unread" } } @else { button { "mark read" } }
-                    }
-                    @if item.snoozed { span.dim { "snoozed" } }
-                    @else if !item.read {
-                        form.inline method="post" action="inbox/read" {
-                            input type="hidden" name="id" value=(item.id);
-                            select name="snooze" aria-label="snooze for" { option value="3600" { "1 hour" } option value="86400" { "1 day" } option value="604800" { "1 week" } }
-                            button { "snooze" }
+            header.head {
+                h1 { "Inbox" }
+                div.actions {
+                    @if items.iter().any(|item| !item.read) { form method="post" action="inbox/read" { button.ghost { (app_icon("check")) "Mark all read" } } }
+                    details.display {
+                        summary aria-label="notification settings" title="Notification settings" { (app_icon("settings")) }
+                        form method="post" action="inbox/settings" {
+                            @for (kind, name) in store::NOTICES {
+                                label { input type="checkbox" name=(kind) value="1" checked[!muted.iter().any(|m| m == kind)]; " " (name) }
+                            }
+                            button.primary { "Save" }
                         }
                     }
                 }
             }
+            div.tabs data-live="issues inbox" {
+                a href="inbox" aria-current=[unread.then_some("page")] { "Unread" }
+                a href="inbox?all=1" aria-current=[(!unread).then_some("page")] { "All" }
+            }
+            @if items.is_empty() { (empty("inbox", "You're all caught up", "Mentions, assignments and replies show up here.")) }
+            @for item in &items { (notice(item, &who)) }
         },
     ))
+}
+
+fn notice(item: &store::Notification, who: &crate::People) -> Markup {
+    html! {
+        div.line.tall.notice.unread[!item.read] {
+            (avatar(who, item.actor))
+            a.title href=(match &item.plan { Some((id, _)) => format!("plans/{id}"), None => format!("issues/{}", item.issue) })
+                onclick={ "navigator.sendBeacon('inbox/read',new URLSearchParams({id:" (item.id) "}))" } {
+                b { @if let Some((_, name)) = &item.plan { (name) } @else { (item.title) } }
+                small { (if item.actor.is_none() { "chi".to_owned() } else { who.name(item.actor) }) " " (item.text) @if item.plan.is_none() { " · " (item.issue) } }
+            }
+            @if item.snoozed { span.chip { (app_icon("clock")) "Snoozed" } }
+            span.when { (when(item.created_at)) }
+            details.display {
+                summary aria-label="notification options" { (app_icon("more")) }
+                form.pop method="post" action="inbox/read" {
+                    input type="hidden" name="id" value=(item.id);
+                    @if item.read { button name="unread" value="1" { "Mark unread" } } @else {
+                        button { "Mark read" }
+                        hr;
+                        span.dim { "Snooze" }
+                        @for (seconds, label) in [(3600, "For 1 hour"), (86400, "Until tomorrow"), (604_800, "For 1 week")] { button name="snooze" value=(seconds) { (label) } }
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn notice_settings(
@@ -584,34 +623,41 @@ async fn labels(
         .db
         .call(move |conn| store::labels(conn, org_id))
         .await?;
+    let can = ctx.role >= Role::Maintainer;
     Ok(org_page(
         &ctx,
-        "labels",
+        "Labels",
         html! {
-            h1 { "Labels" }
+            header.head {
+                h1 { "Labels" }
+                @if can { details.display { summary { "New label" } (label_form(None)) } }
+            }
+            @if labels.is_empty() { (empty("labels", "No labels yet", "Labels sort issues across teams, like bug or customer.")) }
             @for (i, label) in labels.iter().enumerate() {
                 @if let Some((group, _)) = label.name.split_once('/') {
                     @if labels[..i].last().and_then(|prev| prev.name.split_once('/')).is_none_or(|(prev, _)| !prev.eq_ignore_ascii_case(group)) { h2 { (group) } }
                 }
-                div.frame {
-                    span style={ "color:" (label.color) } { "●" } " "
-                    a href={ "issues?q=" (url_encode(&format!("label:\"{}\" is:open", label.name))) } { (label.name) }
-                    span.dim { " " (label.open) " open" }
-                    @if ctx.role >= Role::Maintainer {
-                        form.inline method="post" action="labels" {
-                            input type="hidden" name="name" value=(label.name);
-                            " " input name="new_name" value=(label.name) size="16" aria-label="name";
-                            " " input name="color" type="color" value=(label.color) aria-label="color";
-                            " " button { "save" }
-                        }
-                    }
+                div.line {
+                    i.dot style={ "background:" (label.color) } {}
+                    a.title href={ "issues?q=" (url_encode(&format!("label:\"{}\" is:open", label.name))) } { (label.name) }
+                    span.when { (label.open) " open" }
+                    @if can { details.display { summary aria-label={ "edit " (label.name) } { (app_icon("more")) } (label_form(Some((&label.name, &label.color)))) } }
                 }
-            }
-            @if ctx.role >= Role::Maintainer {
-                form.inline method="post" action="labels" { input name="name" placeholder="new label" required; " " input name="color" type="color" value="#8a8f98"; " " button { "add" } }
             }
         },
     ))
+}
+
+fn label_form(label: Option<(&str, &str)>) -> Markup {
+    let (name, color) = label.unwrap_or(("", "#8a8f98"));
+    html! {
+        form method="post" action="labels" {
+            @if label.is_some() { input type="hidden" name="name" value=(name); }
+            label { "Name " input name=(if label.is_some() { "new_name" } else { "name" }) value=(name) required; }
+            label { "Colour " input name="color" type="color" value=(color); }
+            button.primary { (if label.is_some() { "Save" } else { "Add label" }) }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -656,26 +702,29 @@ async fn templates(
     let form = |name: &str, title: &str, description: &str, fields: &Value| {
         html! {
             form method="post" action="templates" {
-                label { "name " input name="name" required value=(name); }
-                label { "issue title " input name="title" value=(title); }
-                label { "description " textarea name="description" rows="8" { (description) } }
-                label { "fields as JSON: project, status, priority, assignee, labels, estimate " textarea.code name="fields" rows="3" { (if fields.is_null() { "{}".to_owned() } else { fields.to_string() }) } }
-                div.actions { button { "save" } @if !name.is_empty() { button name="delete" value="1" { "delete" } } }
+                label { "Name " input name="name" required value=(name); }
+                label { "Issue title " input name="title" value=(title); }
+                label { "Description " textarea name="description" rows="8" { (description) } }
+                label { "Fields, as JSON (project, status, priority, assignee, labels, estimate) " textarea.code name="fields" rows="3" { (if fields.is_null() { "{}".to_owned() } else { fields.to_string() }) } }
+                div.actions { button.primary { "Save template" } @if !name.is_empty() { button.danger name="delete" value="1" { "Delete" } } }
             }
         }
     };
     Ok(org_page(
         &ctx,
-        "templates",
+        "Templates",
         html! {
-            h1 { "Issue templates" }
+            header.head {
+                h1 { "Issue templates" }
+                @if can { details.display.wide { summary { "New template" } (form("", "", "", &Value::Null)) } }
+            }
+            @if templates.is_empty() { (empty("docs", "No templates yet", "A template fills in a new issue: title, description and fields.")) }
             @for t in &templates {
-                details.frame {
-                    summary { strong { (t.name) } " " a href={ "issues/new?template=" (url_encode(&t.name)) } { "use" } }
-                    @if can { (form(&t.name, &t.title, &t.description, &t.fields)) } @else { div.md { (markdown(&t.description)) } }
+                div.line.tall {
+                    a.title href={ "issues/new?template=" (url_encode(&t.name)) } { b { (t.name) } small { (t.title) } }
+                    @if can { details.display.wide { summary aria-label={ "edit " (t.name) } { (app_icon("more")) } (form(&t.name, &t.title, &t.description, &t.fields)) } }
                 }
             }
-            @if can { details.add { summary { "new template" } (form("", "", "", &Value::Null)) } }
         },
     ))
 }
@@ -762,20 +811,23 @@ async fn views(
     let who = tracker.people(org_id).await?;
     Ok(org_page(
         &ctx,
-        "views",
+        "Views",
         html! {
-            h1 { "Views" }
-            p.dim { "A view is a saved issue filter: " code { (crate::query::HELP) } }
-            @if views.is_empty() { p.dim { "No views. Filter the issues, then save the filter as a view." } }
+            header.head { h1 { "Views" } a.button href="issues" { "New view" } }
+            @if views.is_empty() { (empty("views", "No views yet", "Filter the issues, then save the filter as a view.")) }
             @for view in &views {
-                div.row {
-                    strong { a href={ "issues?q=" (url_encode(&view.query)) "&layout=" (view.layout) } { (view.name) } }
-                    span { code { (view.query) } " · " (view.layout) " · " (if view.shared { "shared" } else { "private" }) " · @" (who.name(Some(view.owner))) }
+                div.line.tall {
+                    (app_icon("views"))
+                    a.title href={ "issues?q=" (url_encode(&view.query)) "&layout=" (view.layout) } { b { (view.name) } small { (view.query) } }
+                    span.chip { (status_name(&view.layout)) }
+                    @if !view.shared { span.chip { "Private" } }
+                    (avatar(&who, Some(view.owner)))
                     @if view.owner == ctx.user_id || ctx.role == Role::Owner {
-                        form.inline method="post" action={ "views/" (view.id) "/delete" } { button { "delete" } }
+                        details.display { summary aria-label={ "options for " (view.name) } { (app_icon("more")) } form.pop method="post" action={ "views/" (view.id) "/delete" } { button.danger { "Delete view" } } }
                     }
                 }
             }
+            details.add { summary { "Filter syntax" } p.dim { code { (crate::query::HELP) } } }
         },
     ))
 }
@@ -862,19 +914,22 @@ async fn delete_view(
     Ok(Redirect::to(&ctx.href("/views")))
 }
 
-const PAGES: [(&str, &str); 12] = [
-    ("issues", "issues"),
-    ("my issues", "issues?q=assignee:me%20is:open"),
-    ("board", "issues?layout=board"),
-    ("projects", "projects"),
-    ("docs", "docs"),
-    ("inbox", "inbox"),
-    ("labels", "labels"),
-    ("templates", "templates"),
-    ("views", "views"),
-    ("bugs", "bugs"),
-    ("builds", "builds"),
-    ("agents", "agents"),
+const PAGES: [(&str, &str); 15] = [
+    ("Inbox", "inbox"),
+    ("My issues", "my-issues"),
+    ("Issues", "issues"),
+    ("Board", "issues?layout=board"),
+    ("Projects", "plans"),
+    ("Initiatives", "initiatives"),
+    ("Insights", "insights"),
+    ("Docs", "docs"),
+    ("Views", "views"),
+    ("Teams", "projects"),
+    ("Labels", "labels"),
+    ("Templates", "templates"),
+    ("Errors", "bugs"),
+    ("CI/CD", "builds"),
+    ("Agents", "agents"),
 ];
 
 #[derive(Deserialize)]
@@ -902,8 +957,8 @@ impl Tracker {
         let lower = text.to_lowercase();
         let mut found: Vec<Value> = PAGES
             .iter()
-            .filter(|(name, _)| !lower.is_empty() && name.contains(&lower) || lower.is_empty())
-            .map(|(name, url)| json!({ "title": name, "url": url, "hint": "page" }))
+            .filter(|(name, _)| name.to_lowercase().contains(&lower))
+            .map(|(name, url)| json!({ "title": name, "url": url, "hint": "Page" }))
             .collect();
         let issues = match self.list(ctx, &text, "updated", limit).await {
             Ok(issues) => issues,
@@ -937,10 +992,10 @@ impl Tracker {
                 .iter()
                 .filter(|p| p.name.to_lowercase().contains(&lower) || p.prefix.to_lowercase().contains(&lower))
                 .take(limit as usize)
-                .map(|p| json!({ "title": p.name, "url": format!("projects/{}", p.prefix), "hint": "project" })),
+                .map(|p| json!({ "title": p.name, "url": format!("projects/{}", p.prefix), "hint": "Team" })),
         );
         found.extend(docs.iter().map(
-            |d| json!({ "title": d.title, "url": format!("docs/{}", d.id), "hint": "document" }),
+            |d| json!({ "title": d.title, "url": format!("docs/{}", d.id), "hint": "Document" }),
         ));
         Ok(found)
     }

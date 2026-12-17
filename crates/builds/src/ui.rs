@@ -9,9 +9,7 @@ use maud::{Markup, html};
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shell::{
-    Ctx, Failure, Role, ago, autolink, client_ip, glyph, markdown, org_page, repo_glyph, utc,
-};
+use shell::{Ctx, Failure, Role, ago, autolink, client_ip, glyph, markdown, org_page, repo_glyph, utc, app_icon, empty, path, took, when};
 
 use crate::{BUILD_COLUMNS, Build, Builds, artifacts, build_row};
 
@@ -45,7 +43,7 @@ impl Builds {
         let repo = self.shell.repo(org_id, build.repo_id).await?;
         Ok(html! {
             a href={ (BASE) "/" (build.id) } {
-                "[#]" b { (repo.map_or_else(|| "?".to_owned(), |repo| repo.name)) " " (build.version) }
+                (app_icon("builds")) b { (repo.map_or_else(|| "?".to_owned(), |repo| repo.name)) " " (build.version) }
                 (build.status) " · " (ago(build.started_at))
             }
         }
@@ -166,19 +164,24 @@ async fn builds(
 
     Ok(org_page(
         &ctx,
-        "builds",
+        "Builds",
         html! {
-            form method="get" data-live="builds" { input type="search" name="q" value=(q) aria-label="Search builds" placeholder="version, commit, branch or tag"; }
-            @if rows.is_empty() { p.dim { "No builds." } }
+            form method="get" data-live="builds" { input type="search" name="q" value=(q) aria-label="Search builds" placeholder="Search by version, commit, branch or tag"; }
+            @if rows.is_empty() {
+                (empty("builds", if q.is_empty() { "No builds yet" } else { "No matching builds" }, if q.is_empty() { "Builds your pipelines upload show up here." } else { "" }))
+            }
             @for row in &rows {
                 @let (kind, name) = repo(row.repo_id);
-                a.row href={ (BASE) "/" (row.id) } {
-                    strong { (glyph(kind)) (name) " " (row.version) " " span.dim { "#" (row.id) } }
-                    span {
-                        span class={ "badge " (row.status) } { (row.status) }
-                        " " span.badge { (row.tag) } " " (row.branch) " " (short(&row.commit))
-                        " · " (utc(row.started_at)) " · " (row.builder)
+                a.line.tall href={ (BASE) "/" (row.id) } {
+                    span class={ "dot " (row.status) } {}
+                    span.title {
+                        b { (name) " " (row.version) }
+                        small { (glyph(kind)) (row.branch) " · " (short(&row.commit)) " · " (row.builder) }
                     }
+                    span.meta { @if !row.tag.is_empty() { span.chip { (row.tag) } } }
+                    @if row.status != "finished" { span class={ "badge " (row.status) } { (row.status) } }
+                    span.num.took { @if let Some(end) = row.finished_at { (took(end - row.started_at)) } }
+                    span.when { (when(row.started_at)) }
                 }
             }
         },
@@ -271,12 +274,12 @@ fn pipeline(extras: &Extras, repo_url: &str) -> Markup {
             @for (label, url) in &extras.links { a.row href=(url) rel="noopener" { strong { (label) } span.dim { (url) } } }
         }
         @if let Some(run) = &extras.run {
-            h2 { "Pipeline " span class={ "badge " (run.status) } { (run.status) } }
-            p.dim { (run.flake) " · " (utc(run.started_at)) }
+            h2 { "Pipeline" }
+            p.dim { (run.flake) " · " (when(run.started_at)) }
             @if !run.error.is_empty() { pre { (run.error) } }
             @for (name, status, output) in &run.steps {
-                details.frame open[status == "failed"] {
-                    summary { strong { (name) } " " span class={ "badge " (status) } { (status) } }
+                details.step open[status == "failed"] {
+                    summary { span class={ "dot " (status) } {} (name) span.num { (status) } }
                     @if !output.is_empty() { pre { (output) } }
                 }
             }
@@ -291,7 +294,7 @@ fn pipeline(extras: &Extras, repo_url: &str) -> Markup {
                     span.dim { " " (commit["author"].as_str().unwrap_or("")) }
                 }
             }
-            @if !extras.diffstat.is_empty() { details { summary { "diffstat" } pre { (extras.diffstat) } } }
+            @if !extras.diffstat.is_empty() { details.step { summary { "Changed files" } pre { (extras.diffstat) } } }
         }
     }
 }
@@ -317,18 +320,18 @@ fn activity(
 fn facts(build: &Build, repo: Option<&shell::Repo>) -> Markup {
     html! {
         dl {
-            dt { "status" } dd { span class={ "badge " (build.status) } { (build.status) } }
-            dt { "tag" } dd { span.badge { (build.tag) } }
-            dt { "branch" } dd { (build.branch) }
-            dt { "commit" } dd {
+            dt { "Status" } dd { span class={ "badge " (build.status) } { (build.status) } }
+            @if !build.tag.is_empty() { dt { "Tag" } dd { span.badge { (build.tag) } } }
+            dt { "Branch" } dd { (build.branch) }
+            dt { "Commit" } dd title=(build.commit) {
                 @match repo.filter(|repo| !repo.url.is_empty() && !build.commit.is_empty()) {
-                    Some(repo) => a href={ (repo.url) "/commit/" (build.commit) } { (build.commit) },
-                    None => (build.commit),
+                    Some(repo) => a href={ (repo.url) "/commit/" (build.commit) } { (short(&build.commit)) },
+                    None => (short(&build.commit)),
                 }
             }
-            dt { "built by" } dd { (build.builder) }
-            dt { "started" } dd { (utc(build.started_at)) }
-            @if let Some(finished_at) = build.finished_at { dt { "ended" } dd { (utc(finished_at)) } }
+            dt { "Built by" } dd { (build.builder) }
+            dt { "Started" } dd { (when(build.started_at)) }
+            @if let Some(end) = build.finished_at { dt { "Took" } dd { (took(end - build.started_at)) } }
         }
     }
 }
@@ -340,8 +343,8 @@ fn published(deliveries: &[Delivery]) -> Markup {
         @for (target, ok, output, at) in deliveries {
             div.frame {
                 strong { (target) } " "
-                @if *ok { span.badge { "ok" } } @else { span.badge.failed { "failed" } }
-                span.dim { " " (utc(*at)) }
+                @if *ok { span.badge.ok { "ok" } } @else { span.badge.failed { "failed" } }
+                span.dim { " " (when(*at)) }
                 @if !output.is_empty() { pre { (output) } }
             }
         }
@@ -353,7 +356,7 @@ fn downloaded(downloads: &[Download]) -> Markup {
         h2 { "Downloads" }
         @if downloads.is_empty() { p.dim { "Nobody yet." } }
         @for (name, who, ip, at) in downloads {
-            div.frame { (who) span.dim { " " (name) " · " (ip) " · " (utc(*at)) } }
+            div.frame { (who) span.dim { " " (name) " · " (ip) " · " (when(*at)) } }
         }
     }
 }
@@ -383,25 +386,33 @@ async fn build(
         &ctx,
         &title,
         html! {
-            h1 data-live="builds" { (title) " " span.dim { "#" (id) } }
-            (facts(&build, repo.as_ref()))
-            h2 { "Files" }
-            @if files.is_empty() { p.dim { "No files stored for this build." } }
-            @for file in &files {
-                a.row href={ (BASE) "/" (id) "/artifacts/" (file.name) } {
-                    strong { (file.name) }
-                    span { (file_size(file.size)) " · sha256 " (file.sha256) }
+            header.head {
+                (path("builds", BASE, "Builds", &format!("#{id}")))
+                @if ctx.role >= Role::Maintainer && build.status != "uploading" {
+                    div.actions {
+                        @if build.status == "finished" && repo.as_ref().is_some_and(|repo| crate::pipeline::steps_of(&build, repo).is_some()) {
+                            form.inline method="post" action={ (BASE) "/" (id) "/pipeline" } { button { "Run pipeline again" } }
+                        }
+                        form.inline method="post" action={ (BASE) "/" (id) "/deliver" } { button { "Publish again" } }
+                    }
                 }
             }
-            (pipeline(&extras, repo.as_ref().map_or("", |repo| repo.url.as_str())))
-            @if ctx.role >= Role::Maintainer && build.status == "finished" && repo.as_ref().is_some_and(|repo| crate::pipeline::steps_of(&build, repo).is_some()) {
-                form method="post" action={ (BASE) "/" (id) "/pipeline" } { button { "run pipeline again" } }
+            div.split data-live="builds" {
+                div {
+                    h1 { (title) }
+                    (pipeline(&extras, repo.as_ref().map_or("", |repo| repo.url.as_str())))
+                    h2 { "Files" }
+                    @if files.is_empty() { p.dim { "No files stored for this build." } }
+                    @for file in &files {
+                        a.line href={ (BASE) "/" (id) "/artifacts/" (file.name) } title={ "sha256 " (file.sha256) } download {
+                            (app_icon("releases")) span.title { (file.name) } span.num { (file_size(file.size)) }
+                        }
+                    }
+                    (published(&deliveries))
+                    (downloaded(&downloads))
+                }
+                aside { h3 { "Details" } (facts(&build, repo.as_ref())) }
             }
-            (published(&deliveries))
-            @if ctx.role >= Role::Maintainer && build.status != "uploading" {
-                form method="post" action={ (BASE) "/" (id) "/deliver" } { button { "publish again" } }
-            }
-            (downloaded(&downloads))
         },
     ))
 }

@@ -43,7 +43,7 @@ pub fn timeline(plans: &[&Plan], today: &str) -> Markup {
                 div.tl-lane {
                     a href={ "plans/" (plan.id) } { (plan.name) }
                     div.tl-track {
-                        a class={ "tl-bar " (plan.health) } href={ "plans/" (plan.id) } title={ (plan.start_date) " → " (plan.target_date) }
+                        a class={ "tl-bar " (plan.health) } href={ "plans/" (plan.id) } title={ (plan.start_date) " → " (plan.target_date) " " (plan.health.replace('_', " ")) }
                             style={ "left:" (percent(*start)) ";width:max(6px," (percent(end + 1 - start + first)) ")" } { (plan.progress()) "%" }
                     }
                 }

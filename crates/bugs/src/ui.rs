@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::{collections::HashMap, io::Read};
 
 use axum::{
     Extension, Form, Router,
@@ -11,7 +11,7 @@ use maud::{Markup, html};
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shell::{Ctx, Failure, Role, ago, now, org_page, secret, utc};
+use shell::{app_icon, Ctx, Failure, Role, ago, empty, now, org_page, path, secret, url_encode, utc, when};
 
 use crate::{Bugs, envelope};
 
@@ -59,7 +59,7 @@ impl Bugs {
             })
             .await?;
         Ok(html! {
-            a href=(BASE) class=(if open > 0 { "hot" } else { "calm" }) { "[!] " (open) " open" }
+            a href=(BASE) class=(if open > 0 { "hot" } else { "calm" }) { (app_icon("errors")) (shell::thousands(open)) " open" }
             @if let Some((id, title, project, seen)) = latest {
                 a href={ (BASE) "/" (id) } title=(title) {
                     b { (project) } (title.chars().take(60).collect::<String>()) " · " (ago(seen))
@@ -193,6 +193,59 @@ fn list_issues(
     .collect()
 }
 
+const DAYS: usize = 30;
+
+/// Stored events per issue and day, oldest day first.
+fn daily(
+    conn: &rusqlite::Connection,
+    org_id: i64,
+    status: &str,
+) -> rusqlite::Result<HashMap<i64, [i64; DAYS]>> {
+    let first = now() / 86_400 - DAYS as i64 + 1;
+    let mut days = HashMap::new();
+    let mut found = conn.prepare(
+        "SELECT e.issue_id, e.received_at / 86400 - ?3, count(*) FROM events e
+         JOIN issues i ON i.id = e.issue_id JOIN projects p ON p.id = i.project_id
+         WHERE p.org_id = ?1 AND i.status = ?2 AND e.received_at >= ?3 * 86400 GROUP BY 1, 2",
+    )?;
+    let mut rows = found.query((org_id, status, first))?;
+    while let Some(row) = rows.next()? {
+        let day: i64 = row.get(1)?;
+        if let Some(count) = days.entry(row.get(0)?).or_insert([0; DAYS]).get_mut(day as usize) {
+            *count = row.get(2)?;
+        }
+    }
+    Ok(days)
+}
+
+fn bar(count: i64, peak: i64) -> Markup {
+    html! { i.nil[count == 0] style=[(count > 0).then(|| format!("height:{}%", (count * 100 / peak).max(6)))] {} }
+}
+
+fn spark(days: &[i64; DAYS]) -> Markup {
+    let days = &days[DAYS - 14..];
+    let peak = days.iter().copied().max().unwrap_or(0).max(1);
+    html! {
+        span.spark role="img" aria-label={ (days.iter().sum::<i64>()) " events in 14 days" } {
+            @for count in days { (bar(*count, peak)) }
+        }
+    }
+}
+
+fn histogram(days: &[i64; DAYS]) -> Markup {
+    let peak = days.iter().copied().max().unwrap_or(0).max(1);
+    let today = now() / 86_400;
+    let date = |index: usize| shell::day(&utc((today - (DAYS - 1 - index) as i64) * 86_400));
+    html! {
+        div.histogram role="img" aria-label={ (days.iter().sum::<i64>()) " events in " (DAYS) " days, at most " (peak) " in a day" } {
+            @for (index, count) in days.iter().enumerate() {
+                span data-tip={ (date(index)) " · " (count) @if *count == 1 { " event" } @else { " events" } } { (bar(*count, peak)) }
+            }
+        }
+        div.axis { span { (date(0)) } span { "Peak " (peak) " a day" } span { "Today" } }
+    }
+}
+
 async fn issues(
     State(bugs): State<Bugs>,
     Extension(ctx): Extension<Ctx>,
@@ -200,14 +253,14 @@ async fn issues(
 ) -> Result<Html<String>, Failure> {
     let status = query.status.unwrap_or_else(|| "open".to_owned());
     let (wanted, org_id) = (status.clone(), ctx.org_id);
-    let rows = bugs
+    let (rows, days) = bugs
         .db
-        .call(move |conn| list_issues(conn, org_id, &wanted, 200))
+        .call(move |conn| Ok((list_issues(conn, org_id, &wanted, 200)?, daily(conn, org_id, &wanted)?)))
         .await?;
 
     Ok(org_page(
         &ctx,
-        "bugs",
+        "Issues",
         html! {
             div.tabs {
                 @for tab in STATUSES {
@@ -215,17 +268,20 @@ async fn issues(
                 }
                 a href={ (BASE) "/projects" } class="end" { "projects" }
             }
-            @if rows.is_empty() { p.dim { "Nothing here." } }
+            @if rows.is_empty() {
+                (empty("errors", &format!("No {status} errors"), if status == "open" { "New errors from your projects show up here." } else { "" }))
+            }
             @for row in &rows {
-                a.row href={ (BASE) "/" (row.id) } {
-                    strong { span.dim { "#" (row.id) } " " (row.title) }
-                    span { (row.culprit) }
-                    br;
-                    span {
-                        span class={ "badge " (row.level) } { (row.level) }
-                        @if let Some(badge) = environment_badge(&row.environment) { " " span.badge { (badge) } }
-                        " " (row.project) " · " (row.count) " events · " (utc(row.last_seen))
+                a.line.tall href={ (BASE) "/" (row.id) } {
+                    span class={ "dot " (row.level) } title=(row.level) {}
+                    span.title { b { (row.title) } small { (row.culprit) } }
+                    span.meta {
+                        @if let Some(badge) = environment_badge(&row.environment) { span.chip { (badge) } }
+                        span.chip { (row.project) }
                     }
+                    (spark(days.get(&row.id).unwrap_or(&[0; DAYS])))
+                    span.num { (shell::thousands(row.count)) small { @if row.count == 1 { "event" } @else { "events" } } }
+                    span.when { (when(row.last_seen)) }
                 }
             }
         },
@@ -335,31 +391,116 @@ fn latest_event(detail: &IssueDetail) -> std::io::Result<Value> {
     Ok(serde_json::from_slice(&json).unwrap_or(Value::Null))
 }
 
+fn contexts(event: &Value) -> Vec<(&String, String)> {
+    let found = event["contexts"].as_object().into_iter().flatten();
+    found
+        .filter_map(|(key, context)| {
+            let name = context["name"].as_str().or(context["model"].as_str())?;
+            Some((key, format!("{name} {}", context["version"].as_str().unwrap_or("")).trim().to_owned()))
+        })
+        .collect()
+}
+
 fn facts(detail: &IssueDetail, event: &Value) -> Markup {
+    let tags = tags(event);
+    let contexts = contexts(event);
     html! {
+        h3 { "Details" }
         dl {
-            dt { "project" } dd { (detail.project) }
-            dt { "level" } dd { span class={ "badge " (detail.level) } { (detail.level) } }
-            dt { "status" } dd { (detail.status) }
-            dt { "events" } dd { (detail.count) }
-            dt { "first seen" } dd { (utc(detail.first_seen)) }
-            dt { "last seen" } dd { (utc(detail.last_seen)) }
-            @if let Some(environment) = event["environment"].as_str() { dt { "environment" } dd { (environment) } }
+            dt { "Status" } dd { (detail.status) }
+            dt { "Level" } dd { span class={ "badge " (detail.level) } { (detail.level) } }
+            dt { "Project" } dd { (detail.project) }
+            dt { "Events" } dd { (shell::thousands(detail.count)) }
+            dt { "Last seen" } dd { (when(detail.last_seen)) }
+            dt { "First seen" } dd { (when(detail.first_seen)) }
+            @if let Some(environment) = event["environment"].as_str() { dt { "Env" } dd { (environment) } }
             @if let Some(release) = event["release"].as_str() {
-                dt { "release" } dd { a href={ "builds?q=" (shell::url_encode(release)) } { (release) } }
+                dt { "Release" } dd { a href={ "builds?q=" (url_encode(release)) } { (release) } }
             }
-            @if let Some(user) = event["user"]["id"].as_str() { dt { "user" } dd { (user) } }
+            @if let Some(user) = event["user"]["id"].as_str() { dt { "User" } dd { (user) } }
+            @for (key, value) in &contexts { dt { (key) } dd { (value) } }
+        }
+        @if !tags.is_empty() {
+            h3 { "Tags" }
+            dl { @for (key, value) in &tags { dt { (key) } dd { (value) } } }
+        }
+        h3 { "Recent events" }
+        dl {
+            @for (event_id, received_at, release) in &detail.recent {
+                dt { (when(*received_at)) }
+                dd title=[event_id.as_deref()] { (release.as_deref().unwrap_or("No release")) }
+            }
         }
     }
 }
 
-fn status_buttons(id: i64, current: &str) -> Markup {
+fn actions(id: i64, current: &str) -> Markup {
+    let target = format!("{BASE}/{id}/status");
+    let button = |status: &str, name: &str, class: &str| {
+        html! {
+            form.inline method="post" action=(target) { button class=(class) name="status" value=(status) { (name) } }
+        }
+    };
     html! {
-        div.quick {
-            @for status in STATUSES {
-                @if status != current {
-                    form.inline method="post" action={ (BASE) "/" (id) "/status" } {
-                        button class=(status) name="status" value=(status) { "Mark " (status) }
+        div.actions {
+            form.inline.opt method="post" action={ "issues/from-error/" (id) } { button { "Create issue" } }
+            @if current == "open" {
+                (button("ignored", "Ignore", ""))
+                (button("resolved", "Resolve", "primary"))
+            } @else { (button("open", "Reopen", "primary")) }
+        }
+    }
+}
+
+fn source(frame: &Value) -> Markup {
+    let lines = |key: &str| -> Vec<&str> {
+        frame[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+    };
+    let (before, after) = (lines("pre_context"), lines("post_context"));
+    let hit = frame["lineno"].as_u64().unwrap_or(0);
+    let first = hit.saturating_sub(before.len() as u64);
+    let line = frame["context_line"].as_str();
+    html! {
+        div.source {
+            @for (at, text) in (first..).zip(before.into_iter().chain(line).chain(after)) {
+                div.hit[at == hit] { b { (at) } (text) }
+            }
+        }
+    }
+}
+
+fn stack(detail: &IssueDetail, event: &Value, repo: &str) -> Markup {
+    let frames: Vec<&Value> = envelope::frames(event).iter().rev().collect();
+    let ours = |frame: &Value| frame["in_app"] == true;
+    let location = |frame: &Value| {
+        let text = format!("{}:{}", frame["filename"].as_str().unwrap_or("?"), frame["lineno"].as_u64().unwrap_or(0));
+        html! {
+            span {
+                @match source_url(repo, &detail.path_prefix, event["release"].as_str(), frame) {
+                    Some(url) => a href=(url) { (text) },
+                    None => (text),
+                }
+                " in " (frame["function"].as_str().unwrap_or("?"))
+            }
+        }
+    };
+    let first = frames.iter().copied().position(ours);
+    html! {
+        h2 { "Stack trace" }
+        @if detail.latest.is_none() { p.dim { "No stored event for this issue." } }
+        @else if frames.is_empty() { p.dim { "This event has no stack trace." } }
+        @else {
+            div.frames {
+                @for (index, frame) in frames.iter().enumerate() {
+                    @if ours(frame) && frame["context_line"].is_string() {
+                        details open[Some(index) == first] { summary { (location(frame)) } (source(frame)) }
+                    } @else if ours(frame) { div.at { (location(frame)) } }
+                    @else if index == 0 || ours(frames[index - 1]) {
+                        @let run: Vec<_> = frames[index..].iter().take_while(|frame| !ours(frame)).collect();
+                        details.lib open[first.is_none()] {
+                            summary { (run.len()) @if run.len() == 1 { " library frame" } @else { " library frames" } }
+                            @for frame in run { div { (location(frame)) } }
+                        }
                     }
                 }
             }
@@ -367,48 +508,42 @@ fn status_buttons(id: i64, current: &str) -> Markup {
     }
 }
 
-fn stack(detail: &IssueDetail, event: &Value, repo: &str) -> Markup {
-    html! {
-        h2 { "Stack" }
-        @if detail.latest.is_none() { p.dim { "No stored event for this issue." } }
-        @for frame in envelope::frames(event).iter().rev() {
-            div.frame.lib[frame["in_app"] != true] {
-                code {
-                    @let location = format!(
-                        "{}:{}",
-                        frame["filename"].as_str().unwrap_or("?"),
-                        frame["lineno"].as_u64().unwrap_or(0)
-                    );
-                    @if let Some(url) = source_url(repo, &detail.path_prefix, event["release"].as_str(), frame) {
-                        a href=(url) { (location) }
-                    } @else { (location) }
-                    " in " (frame["function"].as_str().unwrap_or("?"))
-                }
-                @if let Some(line) = frame["context_line"].as_str() { pre { (line.trim()) } }
-            }
+fn clock(at: &Value) -> String {
+    match at.as_f64() {
+        Some(secs) => {
+            let secs = (secs as i64).rem_euclid(86_400);
+            format!("{:02}:{:02}:{:02}", secs / 3600, secs % 3600 / 60, secs % 60)
         }
+        None => at.as_str().and_then(|at| at.get(11..19)).unwrap_or("").to_owned(),
     }
 }
 
-fn attachments(detail: &IssueDetail, event: &Value) -> Markup {
-    let tags = tags(event);
+fn context(event: &Value) -> Markup {
+    let trail = event["breadcrumbs"]["values"].as_array().or(event["breadcrumbs"].as_array());
+    let request = &event["request"];
     let extra = match &event["extra"] {
         Value::Null => None,
         extra => serde_json::to_string_pretty(extra).ok(),
     };
     html! {
-        @if !tags.is_empty() {
-            h2 { "Tags" }
-            dl { @for (key, value) in &tags { dt { (key) } dd { (value) } } }
-        }
-        @if let Some(extra) = extra { h2 { "Extra" } pre { (extra) } }
-        h2 { "Recent events" }
-        @for (event_id, received_at, release) in &detail.recent {
-            div.frame {
-                (utc(*received_at))
-                span.dim { " " (release.as_deref().unwrap_or("")) " " (event_id.as_deref().unwrap_or("")) }
+        @if let Some(trail) = trail.filter(|trail| !trail.is_empty()) {
+            h2 { "Breadcrumbs" }
+            ol.trail {
+                @for crumb in trail.iter().rev().take(30) {
+                    li {
+                        span class={ "dot " (crumb["level"].as_str().unwrap_or("")) } {}
+                        span.dim { (crumb["category"].as_str().or(crumb["type"].as_str()).unwrap_or("log")) }
+                        span { (crumb["message"].as_str().map_or_else(|| crumb["data"].to_string(), str::to_owned)) }
+                        span.dim { (clock(&crumb["timestamp"])) }
+                    }
+                }
             }
         }
+        @if let Some(url) = request["url"].as_str() {
+            h2 { "Request" }
+            pre { (request["method"].as_str().unwrap_or("GET")) " " (url) }
+        }
+        @if let Some(extra) = extra { h2 { "Extra" } pre { (extra) } }
     }
 }
 
@@ -418,9 +553,13 @@ async fn issue(
     Path(id): Path<i64>,
 ) -> Result<Html<String>, Failure> {
     let org_id = ctx.org_id;
-    let detail = bugs
+    let (detail, days) = bugs
         .db
-        .call(move |conn| load_issue(conn, id, org_id))
+        .call(move |conn| {
+            let Some(detail) = load_issue(conn, id, org_id)? else { return Ok(None) };
+            let days = daily(conn, org_id, &detail.status)?.remove(&id).unwrap_or([0; DAYS]);
+            Ok(Some((detail, days)))
+        })
         .await?
         .ok_or_else(Failure::not_found)?;
     let repo = match detail.repo_id {
@@ -439,14 +578,20 @@ async fn issue(
         &ctx,
         &detail.title,
         html! {
-            h1 { span.dim { "#" (id) } " " (detail.title) }
-            (facts(&detail, &event))
-            @if ctx.role >= Role::Maintainer {
-                (status_buttons(id, &detail.status))
-                form.inline method="post" action={ "issues/from-error/" (id) } { button { "create issue" } }
+            header.head {
+                (path("errors", BASE, "Errors", &format!("#{id}")))
+                @if ctx.role >= Role::Maintainer { (actions(id, &detail.status)) }
             }
-            (stack(&detail, &event, &repo))
-            (attachments(&detail, &event))
+            div.split {
+                div {
+                    h1 { (detail.title) }
+                    p.lead { (event["transaction"].as_str().unwrap_or(&detail.project)) }
+                    (histogram(&days))
+                    (stack(&detail, &event, &repo))
+                    (context(&event))
+                }
+                aside { (facts(&detail, &event)) }
+            }
         },
     ))
 }
@@ -534,7 +679,7 @@ async fn projects(
                         }
                         label { "Frame path prefix to strip" input name="path_prefix" placeholder="/workspace/"; }
                         div.actions {
-                            button.primary { "create" }
+                            button.primary { "Create" }
                             button type="button" onclick="this.closest('dialog').close()" { "cancel" }
                         }
                     }
@@ -551,13 +696,13 @@ async fn projects(
                         @for (key, label) in &row.keys {
                             div {
                                 span.dim { (label) } " "
-                                form.inline method="post" action={ (BASE) "/keys/" (key) "/revoke" } { button { "revoke" } }
+                                form.inline method="post" action={ (BASE) "/keys/" (key) "/revoke" } { button { "Revoke" } }
                                 pre { (scheme) "://" (key) "@" (host) "/" (row.id) }
                             }
                         }
                         form.inline method="post" action={ (BASE) "/projects/" (row.id) "/keys" } {
                             input name="label" placeholder="new key label" aria-label="New key label" required;
-                            " " button { "add key" }
+                            " " button { "Add key" }
                         }
                     }
                 }
@@ -687,6 +832,25 @@ mod tests {
         assert_eq!(environment_badge("stg"), Some("stg"));
         assert_eq!(environment_badge("prod"), None);
         assert_eq!(environment_badge(""), None);
+    }
+
+    #[test]
+    fn events_count_per_day_within_the_window() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let at = now();
+        conn.execute_batch(&format!(
+            "CREATE TABLE projects (id INTEGER, org_id INTEGER);
+             CREATE TABLE issues (id INTEGER, project_id INTEGER, status TEXT);
+             CREATE TABLE events (issue_id INTEGER, received_at INTEGER);
+             INSERT INTO projects VALUES (1, 1), (2, 2);
+             INSERT INTO issues VALUES (1, 1, 'open'), (2, 2, 'open'), (3, 1, 'resolved');
+             INSERT INTO events VALUES (1, {at}), (1, {at}), (1, {at} - 86400), (1, {at} - 86400 * 90), (2, {at}), (3, {at});"
+        ))
+        .unwrap();
+        let days = daily(&conn, 1, "open").unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[&1][DAYS - 2..], [1, 2]);
+        assert_eq!(days[&1].iter().sum::<i64>(), 3);
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub use find::Item;
 pub use markdown::{autolink, identifiers, markdown};
 pub use oauth::bearer;
 pub use store::{Person, Repo, SessionUser};
-pub use ui::{APPS, app_icon, glyph, hub_page, org_page, repo_glyph};
+pub use ui::{APPS, app_icon, empty, glyph, hub_page, org_page, path, repo_glyph};
 pub use web::{Visit, session_hash, visit};
 
 #[derive(Debug)]
@@ -216,8 +216,7 @@ impl Role {
             Self::Maintainer => "maintainer",
             Self::Owner => "owner",
         }
-    }
-}
+    }}
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -573,6 +572,55 @@ pub fn add_column(
     Ok(())
 }
 
+pub fn when(ts: i64) -> maud::Markup {
+    let exact = utc(ts);
+    maud::html! { time datetime=(exact.replacen(' ', "T", 1)) title=(exact) { (ago(ts)) } }
+}
+
+/// A date as "Dec 31", with the year when it isn't this one. Anything that isn't a date comes back as it is.
+pub fn day(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = date.get(..10).unwrap_or("").split('-');
+    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return date.to_owned();
+    };
+    let Some(month) = month
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| MONTHS.get(n.wrapping_sub(1)))
+    else {
+        return date.to_owned();
+    };
+    let day = day.trim_start_matches('0');
+    if utc(now()).starts_with(year) {
+        format!("{month} {day}")
+    } else {
+        format!("{month} {day}, {year}")
+    }
+}
+
+pub fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::from(if n < 0 { "-" } else { "" });
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn took(secs: i64) -> String {
+    match secs.max(0) {
+        secs @ 0..60 => format!("{secs}s"),
+        secs @ 60..3600 => format!("{}m {}s", secs / 60, secs % 60),
+        secs => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
 pub fn ago(ts: i64) -> String {
     match (now() - ts).max(0) {
         secs @ 0..60 => format!("{secs}s ago"),
@@ -669,6 +717,22 @@ mod tests {
             .unwrap();
         assert_eq!(sessions, 0);
         std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn days_and_durations_read_short() {
+        assert_eq!(
+            [0, 999, 1000, -1_234_567].map(thousands),
+            ["0", "999", "1,000", "-1,234,567"]
+        );
+        let year = utc(now())[..4].to_owned();
+        assert_eq!(day(&format!("{year}-03-07")), "Mar 7");
+        assert_eq!(day("1999-12-31 10:00Z"), "Dec 31, 1999");
+        assert_eq!(day("someday"), "someday");
+        assert_eq!(
+            (took(59), took(61), took(3720)),
+            ("59s".to_owned(), "1m 1s".to_owned(), "1h 2m".to_owned())
+        );
     }
 
     #[test]
