@@ -14,14 +14,10 @@ use shell::{Ctx, Failure, Item, app_icon, day, empty, find, now, org_page, url_e
 use crate::Apps;
 
 const LIMIT: i64 = 50;
-const TILES: [(&str, &str, bool, &str); 8] = [
+const TILES: [(&str, &str, bool, &str); 4] = [
     ("My open issues", "in:issues assignee:me is:open", false, "tracker"),
-    ("Unread", "in:inbox is:unread", false, "tracker"),
     ("Open", "in:errors is:open -is:dev", true, "errors"),
-    ("Seen today", "in:errors is:open -is:dev since:24h", false, "errors"),
     ("Failed this week", "in:builds is:failed since:7d", true, "cicd"),
-    ("Running", "in:builds is:running", false, "cicd"),
-    ("Running", "in:agents is:running", false, "agents"),
     ("Failed this week", "in:agents is:failed since:7d", true, "agents"),
 ];
 const CHIPS: [&str; 10] = [
@@ -356,12 +352,12 @@ async fn home(
             },
             _ => Vec::new(),
         };
-        pins.push((pin, found));
+        pins.extend((!found.is_empty()).then_some((pin, found)));
     }
     let mut recent = Vec::new();
     for ((app, ..), (only, _)) in shell::APPS.iter().zip(FEEDS) {
         if ctx.apps.contains(app) {
-            recent.extend(apps.activity(ctx.org_id, tracker::viewer(&ctx), only, i64::MAX, 10).await?);
+            recent.extend(apps.activity(ctx.org_id, tracker::viewer(&ctx), only, i64::MAX, 3).await?);
         }
     }
     recent.sort_by_key(|item| Reverse(item.at));

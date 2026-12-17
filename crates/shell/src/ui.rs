@@ -115,7 +115,7 @@ main .chips a[aria-pressed=true]{color:var(--ink);border-color:var(--edge);backg
 .tile>a{display:flex;align-items:center;gap:8px;margin-bottom:14px;font-size:13px;font-weight:500}
 .tile>a:hover{color:var(--app)}
 .tile svg,.focus svg{width:16px;height:16px;color:var(--app,var(--muted))}
-.tile div{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tile div{display:grid;gap:8px}
 .tile b{display:block;font-size:26px;line-height:1.2;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .tile div a:hover b{color:var(--link)}
 .tile span{font-size:12px;color:var(--muted)}
