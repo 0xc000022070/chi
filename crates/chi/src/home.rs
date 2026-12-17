@@ -363,7 +363,6 @@ async fn home(
     recent.sort_by_key(|item| Reverse(item.at));
     let mut seen = std::collections::HashSet::new();
     recent.retain(|item| seen.insert(item.url.clone()));
-    recent.retain(|item| item.at > now() - 3 * 86400);
     recent.truncate(10);
     Ok(org_page(
         &ctx,
