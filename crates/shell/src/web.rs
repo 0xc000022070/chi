@@ -1178,7 +1178,7 @@ async fn settings(
         &ctx,
         "Settings",
         html! {
-            header.head { h1 { "Settings" } @if owner { a.button.ghost href="settings/audit" { "Audit log" } } }
+            header.head { h1 { "Settings" } a.button.ghost href="customize" { "Customize" } @if owner { a.button.ghost href="setup" { "Setup" } a.button.ghost href="settings/audit" { "Audit log" } } }
             div.panels {
                 (repos_section(&repos, ctx.role >= Role::Maintainer))
                 (members_section(&members, owner))

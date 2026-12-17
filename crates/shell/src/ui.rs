@@ -193,9 +193,9 @@ form.settings label:has(>select){display:flex;align-items:center;justify-content
 #drawer details summary::after{content:'';width:5px;height:5px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
 #drawer details[open] summary::after{transform:rotate(45deg)}
 #drawer details summary:hover{background:var(--surface)}
-#drawer details a{padding-left:24px}
+#drawer details a{padding-left:24px}#drawer .rest summary{color:var(--muted);font-weight:450}#drawer .rest a{padding-left:10px}
 #drawer .foot{margin-top:auto;padding-top:20px}
-#drawer .foot form{display:block;margin:0}
+#drawer .foot form,#drawer .head form{display:block;margin:0}
 #get-app{display:none;gap:12px;align-items:center;padding:6px 8px 6px 16px;border-bottom:1px solid var(--line);background:var(--surface);font-size:14px}
 .android #get-app{display:flex}
 #get-app span{flex:1}
@@ -440,7 +440,7 @@ const tk=(location.pathname.match(/\/(?:team\/|issues\/)([A-Za-z0-9]+)/)||[])[1]
 const root=document.documentElement,menu=document.getElementById('menu'),drawer=document.getElementById('drawer');
 function side(o){root.classList.toggle('menu',o);menu.setAttribute('aria-expanded',o);if(o)drawer.querySelector('a').focus()}
 menu.onclick=()=>side(!root.classList.contains('menu'));document.getElementById('scrim').onclick=()=>side(false);
-function mark(){for(const a of document.querySelectorAll('#drawer a:not(.org),.dock a'))if(a.pathname===location.pathname&&a.search===location.search)a.setAttribute('aria-current','page')}mark();
+function mark(){for(const a of document.querySelectorAll('#drawer a:not(.org),.dock a'))if(a.pathname===location.pathname&&a.search===location.search)a.setAttribute('aria-current','page');document.querySelector('#drawer .rest:has([aria-current])')?.setAttribute('open','')}mark();
 document.getElementById('find').onclick=palette;
 const shut=k=>{for(const d of document.querySelectorAll('details.display[open]'))if(!k||!d.querySelector(':scope>:not(summary)').contains(k)&&!d.firstElementChild.contains(k))d.open=false};
 function dismiss(){const o=document.querySelector('dialog[open]');if(o){o.close();return true}if(root.classList.contains('menu')){side(false);return true}const d=!!document.querySelector('details.display[open]');shut();return d}
@@ -774,11 +774,7 @@ const YOU: Links = &[
     ("inbox", "Inbox"),
     ("search", "Search"),
 ];
-const ORG: Links = &[
-    ("settings", "Settings"),
-    ("setup", "Setup"),
-    ("customize", "Customize"),
-];
+const ORG: Links = &[("settings", "Settings")];
 
 fn sections(app: &str) -> Vec<(&'static str, Links)> {
     match app {
@@ -788,16 +784,9 @@ fn sections(app: &str) -> Vec<(&'static str, Links)> {
                 "Workspace",
                 &[
                     ("plans", "Projects"),
-                    ("initiatives", "Initiatives"),
-                    ("pulse", "Pulse"),
-                    ("insights", "Insights"),
-                    ("dashboards", "Dashboards"),
-                    ("customers", "Customers"),
-                    ("releases", "Releases"),
                     ("views", "Views"),
                     ("docs", "Docs"),
                     ("projects", "Teams"),
-                    ("archive", "Archive"),
                 ],
             ),
         ],
@@ -830,6 +819,23 @@ fn sections(app: &str) -> Vec<(&'static str, Links)> {
             ],
         )],
         _ => vec![("", &YOU[1..])],
+    }
+}
+
+fn more(app: &str) -> Links {
+    match app {
+        "tracker" => &[
+            ("initiatives", "Initiatives"),
+            ("pulse", "Pulse"),
+            ("insights", "Insights"),
+            ("dashboards", "Dashboards"),
+            ("customers", "Customers"),
+            ("releases", "Releases"),
+            ("labels", "Labels"),
+            ("templates", "Templates"),
+            ("archive", "Archive"),
+        ],
+        _ => &[],
     }
 }
 
@@ -877,6 +883,7 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                 div.head {
                     a.org href="/" title="Switch workspace" data-mark=(ctx.org_name.chars().take(1).collect::<String>().to_uppercase()) { (ctx.org_name) }
                     button #find type="button" aria-label="search" title="Search (Ctrl K)" { (app_icon("search")) }
+                    form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button aria-label="add page to favorites" title="Add page to favorites" { (app_icon("pin")) } }
                     a.compose href="issues/new" aria-label="new issue" title="New issue (c)" { (app_icon("compose")) }
                 }
                 @if ctx.apps.len() > 1 {
@@ -893,6 +900,9 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                     @if !section.is_empty() { h3 { (section) } }
                     @for (href, name) in links { (link(ctx, href, name)) }
                 }
+                @if !more(ctx.app).is_empty() {
+                    details.rest { summary { "More" } @for (href, name) in more(ctx.app) { (link(ctx, href, name)) } }
+                }
                 @if !ctx.pins.is_empty() {
                     h3 { "Favorites" }
                     @for pin in &ctx.pins { a href=(pin.url) { (app_icon("pin")) (pin.name) } }
@@ -900,12 +910,9 @@ pub fn org_page(ctx: &Ctx, title: &str, body: Markup) -> Html<String> {
                 @if ctx.app == "tracker" {
                     h3 { "Your teams" }
                     div #teams {}
-                    h3 { "Org" }
-                    @for (href, name) in [("labels", "Labels"), ("templates", "Templates")] { (link(ctx, href, name)) }
                 }
                 div.foot {
                     @for (href, name) in ORG { (link(ctx, href, name)) }
-                    form #pin method="post" action="pins" { input type="hidden" name="name"; input type="hidden" name="url"; button { (app_icon("pin")) "Add page to favorites" } }
                     (logout())
                 }
             }
