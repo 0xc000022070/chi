@@ -355,7 +355,7 @@ main table{width:100%;border-collapse:collapse;font-size:13px}main th{font-weigh
 .org .crumb,.org .crumb+.head{padding-left:48px}
 :is(.crumb,.path) :is(a,i,svg){display:none}:is(.crumb,.path) strong{font-size:15px;font-weight:600}.trail li{grid-template-columns:8px minmax(0,1fr) auto}.trail li span:nth-child(2){grid-column:2}.trail li span:nth-child(3){grid-column:2/4}.trail li span:nth-child(4){grid-row:1;grid-column:3}.crumb+.head h1{font-size:15px}
 .org #status{bottom:calc(56px + env(safe-area-inset-bottom))}.app #status{display:none}
-.org:is(.tracker,.errors,.cicd,.agents) #status{display:none}
+.org #status:not(.off){display:none}
 .crumb+.head .links{overflow-x:auto;scrollbar-width:none}.crumb+.head:has(.links){flex-wrap:wrap;height:auto;padding-block:8px;gap:6px}.crumb+.head:has(.links) h1{flex-basis:100%;line-height:32px}.crumb+.head:has(.links) .links{flex-basis:100%;margin-left:-48px;padding-left:6px}
 main:has(.crumb+.head .links) .group{position:static}
 .split{grid-template-columns:minmax(0,1fr);gap:24px}.split.doc>aside,.split.doc>div{grid-column:1;grid-row:auto}.split>aside{position:static;padding:16px 0 0;border:0;border-top:1px solid var(--line)}
