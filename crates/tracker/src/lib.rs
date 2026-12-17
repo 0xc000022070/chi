@@ -90,7 +90,7 @@ impl People {
             None => String::new(),
             Some(id) => self
                 .get(Some(id))
-                .map_or_else(|| format!("user {id}"), |person| person.handle().to_owned()),
+                .map_or_else(|| "former member".to_owned(), |person| person.handle().to_owned()),
         }
     }
 
