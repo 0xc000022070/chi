@@ -361,6 +361,8 @@ async fn home(
         }
     }
     recent.sort_by_key(|item| Reverse(item.at));
+    let mut seen = std::collections::HashSet::new();
+    recent.retain(|item| seen.insert(item.url.clone()));
     recent.truncate(10);
     Ok(org_page(
         &ctx,
