@@ -1139,7 +1139,7 @@ async fn audit_log(
                     noscript { button { "Filter" } }
                 }
             }
-            table {
+            table.audit {
                 thead { tr { th { "When" } th { "Who" } th { "Action" } th { "Detail" } th { "IP" } } }
                 tbody {
                     @for entry in &entries {
