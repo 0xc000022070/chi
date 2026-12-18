@@ -159,7 +159,7 @@ in {
         ProtectSystem = "strict";
         ProtectHome = true;
         ProtectKernelModules = true;
-        ProtectKernelLogs = true;
+        # ProtectKernelLogs overmounts /proc/kmsg, which stops bwrap mounting a fresh /proc for agents.
         ProtectControlGroups = true;
         ProtectClock = true;
         LockPersonality = true;
