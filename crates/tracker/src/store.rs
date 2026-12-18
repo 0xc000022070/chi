@@ -884,6 +884,10 @@ pub fn subscribe(conn: &Connection, issue_id: i64, user_id: i64) -> Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO subscriptions (issue_id, user_id) VALUES (?1, ?2)",
         (issue_id, user_id),
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO reads (user_id, issue_id, at) VALUES (?1, ?2, ?3)",
+        (user_id, issue_id, now()),
     )
     .map(drop)
 }

@@ -352,3 +352,31 @@ CREATE TABLE IF NOT EXISTS release_issues (
   issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
   PRIMARY KEY (release_id, issue_id)
 );
+
+CREATE TABLE IF NOT EXISTS pings (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL,
+  issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+  sender INTEGER NOT NULL,
+  target INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS pings_open ON pings (org_id, target) WHERE done_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS reads (
+  user_id INTEGER NOT NULL,
+  issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  unread INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, issue_id)
+);
+
+CREATE TABLE IF NOT EXISTS briefs (
+  org_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  stamp TEXT NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (org_id, user_id)
+);

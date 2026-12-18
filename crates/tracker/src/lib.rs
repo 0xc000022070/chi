@@ -5,6 +5,7 @@ mod feed;
 mod github;
 mod initiatives;
 mod asks;
+mod attention;
 mod imports;
 mod dashboards;
 mod insights;
@@ -29,6 +30,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use shell::{Ctx, Db, Failure, Person, Role, Shell, identifiers, secret};
 
+pub use attention::{Attention, Peek};
 pub use feed::SCOPES;
 pub use linear::import as import_linear;
 pub use mcp::tools;
@@ -333,7 +335,8 @@ fn migrate_conn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS issues_by_plan ON issues (plan_id);
-         CREATE INDEX IF NOT EXISTS issues_by_cycle ON issues (cycle_id);",
+         CREATE INDEX IF NOT EXISTS issues_by_cycle ON issues (cycle_id);
+         INSERT OR IGNORE INTO reads (user_id, issue_id, at) SELECT user_id, issue_id, unixepoch() FROM subscriptions;",
     )
 }
 
@@ -460,7 +463,7 @@ impl Tracker {
     }
 
     pub fn ui(&self) -> Router {
-        ui::routes().merge(pages::routes()).merge(work::routes()).merge(initiatives::routes()).merge(insights::routes()).merge(dashboards::routes()).merge(customers::routes()).merge(releases::routes()).merge(imports::routes()).with_state(self.clone())
+        ui::routes().merge(attention::routes()).merge(pages::routes()).merge(work::routes()).merge(initiatives::routes()).merge(insights::routes()).merge(dashboards::routes()).merge(customers::routes()).merge(releases::routes()).merge(imports::routes()).with_state(self.clone())
     }
 
     pub fn api(&self) -> Router {
@@ -709,6 +712,7 @@ impl Tracker {
                 for user in subscriber.iter().chain(&humans) {
                     store::subscribe(&tx, issue_id, *user)?;
                 }
+                attention::answered(&tx, issue_id, subscriber)?;
                 notify_comment(&tx, org_id, issue_id, &key, author, &humans, &real)?;
                 tx.commit()?;
                 Ok(id)

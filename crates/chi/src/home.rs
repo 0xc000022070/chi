@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::HashMap};
 
 use axum::{
     Extension, Router,
@@ -33,6 +33,9 @@ const CHIPS: [&str; 10] = [
     "in:inbox",
 ];
 const FEEDS: [(&str, &str); 4] = [("work", "Tracker"), ("errors", "Errors"), ("builds", "CI/CD"), ("agents", "Agents")];
+const PEEK: &str = "const o=this.parentNode.classList.toggle('open');this.setAttribute('aria-expanded',o)";
+const AWAY: &str = "const d=document.getElementById('catchup'),b=d.querySelector('.brief[data-src]');d.showModal();if(b){const s=b.dataset.src;delete b.dataset.src;fetch(s).then(r=>r.status==200?r.text():'').then(h=>{if(h)b.innerHTML=h;else b.remove()},()=>b.remove())}";
+const CHEVRON: &str = r#"<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 const RECENT: &str = "const K='chi-searches '+document.baseURI,q=(new URLSearchParams(location.search).get('q')||'').trim(),r=JSON.parse(localStorage.getItem(K)||'[]').filter(x=>x!==q);
 if(q)localStorage.setItem(K,JSON.stringify([q,...r].slice(0,8)));
 else if(r.length){const box=document.getElementById('recent'),h=document.createElement('h2');h.textContent='Recent searches';box.append(h);for(const x of r){const a=document.createElement('a');a.className='line';a.href='search?q='+encodeURIComponent(x);const t=document.createElement('span');t.className='title';t.textContent=x;a.append(t);box.append(a)}}";
@@ -158,15 +161,71 @@ fn icon(kind: &str) -> (&'static str, &'static str) {
 }
 
 fn row(item: &Item) -> Markup {
+    line(item, false)
+}
+
+fn line(item: &Item, unread: bool) -> Markup {
     let (app, shape) = icon(item.kind);
     html! {
-        a.line.tall href=(item.url) {
+        a.line.tall.unread[unread] href=(item.url) {
             span.kind.(app) title=(item.kind) { (app_icon(shape)) }
             span.title { b { (item.title) } @if !item.detail.is_empty() { small { (item.detail) } } }
             @if !item.badge.is_empty() { span.badge.(item.badge) { (item.badge.replace('_', " ")) } }
             span.when { (when(item.at)) }
         }
     }
+}
+
+fn peeked(item: &Item, peeks: &HashMap<String, tracker::Peek>) -> Markup {
+    let Some(peek) = item.url.strip_prefix("issues/").and_then(|key| peeks.get(key)) else { return row(item) };
+    html! {
+        div.peeked {
+            (line(item, peek.unread))
+            button.chev type="button" aria-expanded="false" aria-label="Preview" onclick=(PEEK) { (PreEscaped(CHEVRON)) }
+            (peek.body)
+        }
+    }
+}
+
+fn section(name: &str, href: &str, hot: bool, n: String, app: &str, items: &[&Item], peeks: &HashMap<String, tracker::Peek>) -> Markup {
+    html! {
+        section.pin.(app) {
+            div.head { h2 { a href=(href) { (app_icon(app)) (name) span.n.hot[hot] { (n) } } } }
+            @for item in items { (peeked(item, peeks)) }
+        }
+    }
+}
+
+fn away(attention: &tracker::Attention) -> Markup {
+    let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+    let mut counts = Vec::new();
+    counts.extend((!attention.waiting.is_empty()).then(|| plural(attention.waiting.len(), "ping")));
+    counts.extend((!attention.unread.is_empty()).then(|| format!("{} updated", plural(attention.unread.len(), "issue"))));
+    html! {
+        @if let Some(dialog) = &attention.catchup {
+            button.away type="button" onclick=(AWAY) {
+                (app_icon("bell"))
+                span { b { "While you were away" } small { (counts.join(" · ")) } }
+                (PreEscaped(CHEVRON))
+            }
+            (dialog)
+        }
+    }
+}
+
+fn attention_sections(attention: &tracker::Attention, peeks: &HashMap<String, tracker::Peek>, top: bool) -> Markup {
+    html! {
+        @if top {
+            @if !attention.waiting.is_empty() { (section("Waiting on you", "inbox", true, attention.waiting.len().to_string(), "tracker", &refs(&attention.waiting), peeks)) }
+            @if !attention.unread.is_empty() { (section("Unread", "inbox", false, attention.unread.len().to_string(), "tracker", &refs(&attention.unread), peeks)) }
+        } @else if !attention.asked.is_empty() {
+            (section("Waiting on others", "inbox", false, attention.asked.len().to_string(), "tracker", &refs(&attention.asked), peeks))
+        }
+    }
+}
+
+fn refs(items: &[Item]) -> Vec<&Item> {
+    items.iter().take(5).collect()
 }
 
 fn count(n: usize, limit: i64) -> String {
@@ -332,12 +391,26 @@ async fn home(
         let landing = shell::APPS.iter().find(|(id, ..)| *id == only).map_or("", |(.., href)| href);
         return Ok(Redirect::to(&ctx.href(&format!("/{landing}"))).into_response());
     }
-    let mut lists = Vec::new();
+    let mut found = Vec::new();
     for (name, q, alarming, app) in TILES.into_iter().filter(|(.., app)| ctx.apps.contains(app)) {
-        let outcome = apps.search(&ctx, q, 100).await?;
-        let rows: Vec<Markup> = outcome.shown("", 5).into_iter().map(row).collect();
-        lists.extend((!rows.is_empty()).then_some((name, q, alarming, count(outcome.total(), 100), app, rows)));
+        found.push((name, q, alarming, app, apps.search(&ctx, q, 100).await?));
     }
+    let lists: Vec<_> = found
+        .iter()
+        .map(|(name, q, hot, app, outcome)| (*name, search_href(q, ""), *hot, count(outcome.total(), 100), *app, outcome.shown("", 5)))
+        .filter(|list| !list.5.is_empty())
+        .collect();
+    let attention = match ctx.apps.contains(&"tracker") {
+        true => apps.tracker.attention(&ctx).await?,
+        false => tracker::Attention::default(),
+    };
+    let keys = lists
+        .iter()
+        .flat_map(|list| list.5.iter().copied())
+        .chain(attention.waiting.iter().chain(&attention.unread).chain(&attention.asked))
+        .filter_map(|item| item.url.strip_prefix("issues/").map(str::to_owned))
+        .collect();
+    let peeks = apps.tracker.peeks(&ctx, keys).await?;
     let mut pins = Vec::new();
     for pin in apps.shell.pins(&ctx).await? {
         let saved = pin
@@ -360,12 +433,10 @@ async fn home(
         "Overview",
         html! {
             header.head data-live="issues inbox builds agents" { h1 { "Overview" } a.button.ghost href="activity" { "All activity" } }
-            @for (name, q, hot, n, app, rows) in &lists {
-                section.pin.(app) {
-                    div.head { h2 { a href=(search_href(q, "")) { (app_icon(app)) (name) span.n.hot[*hot] { (n) } } } }
-                    @for item in rows { (item) }
-                }
-            }
+            (away(&attention))
+            (attention_sections(&attention, &peeks, true))
+            @for (name, href, hot, n, app, items) in &lists { (section(name, href, *hot, n.clone(), app, items, &peeks)) }
+            (attention_sections(&attention, &peeks, false))
             @for (pin, found) in &pins {
                 section.pin {
                     div.head {
@@ -375,7 +446,7 @@ async fn home(
                     @for item in found { (item) }
                 }
             }
-            @if lists.is_empty() && pins.is_empty() { (empty("activity", "Nothing needs you", "No issues assigned to you, no open errors and no failures this week.")) }
+            @if lists.is_empty() && pins.is_empty() && attention.catchup.is_none() && attention.asked.is_empty() { (empty("activity", "Nothing needs you", "No issues assigned to you, no open errors and no failures this week.")) }
         },
     )
     .into_response())

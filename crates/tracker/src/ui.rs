@@ -394,6 +394,7 @@ struct Detail {
     plan_milestones: Vec<crate::plans::Milestone>,
     requests: Vec<crate::customers::Request>,
     customers: Vec<crate::customers::Customer>,
+    pings: Vec<crate::attention::Ping>,
 }
 
 fn choices(conn: &rusqlite::Connection, org_id: i64, viewer: i64, project_id: i64, plan_id: Option<i64>) -> rusqlite::Result<Detail> {
@@ -410,11 +411,13 @@ fn choices(conn: &rusqlite::Connection, org_id: i64, viewer: i64, project_id: i6
 }
 
 fn personal(conn: &rusqlite::Connection, id: i64, user: i64, detail: Detail) -> rusqlite::Result<Detail> {
+    crate::attention::seen(conn, id, user)?;
     Ok(Detail {
         reactions: store::reactions(conn, id, user)?,
         archived: conn.query_row("SELECT archived_at IS NOT NULL FROM issues WHERE id = ?1", [id], |row| row.get(0))?,
         repeat: conn.query_row("SELECT repeat, repeat_next FROM issues WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?,
         subscribed: conn.query_row("SELECT EXISTS (SELECT 1 FROM subscriptions WHERE issue_id = ?1 AND user_id = ?2)", (id, user), |row| row.get(0))?,
+        pings: crate::attention::open(conn, id)?,
         ..detail
     })
 }
@@ -502,7 +505,7 @@ fn tags(issue: &Issue, detail: &Detail) -> Markup {
     }
 }
 
-fn menu(issue: &Issue, detail: &Detail, can: bool) -> Markup {
+fn menu(issue: &Issue, detail: &Detail, can: bool, who: &People, me: i64) -> Markup {
     let (base, key) = (format!("issues/{}", issue.identifier()), issue.identifier());
     html! {
         div.actions {
@@ -522,7 +525,18 @@ fn menu(issue: &Issue, detail: &Detail, can: bool) -> Markup {
                         button name="after" value="86400" { "Tomorrow" }
                         button name="after" value="604800" { "Next week" }
                     }
+                    form method="post" action={ (base) "/unread" } { button { "Mark unread" } }
                     @if can {
+                        hr;
+                        span.dim { "Ask for attention" }
+                        form.ping method="post" action={ (base) "/ping" } {
+                            select name="to" required aria-label="teammate" {
+                                option value="" { "Teammate" }
+                                @for person in who.0.iter().filter(|person| !person.agent && person.id != me) { option value=(person.handle()) { "@" (person.handle()) } }
+                            }
+                            input name="note" maxlength="2000" placeholder="What do you need?" aria-label="note";
+                            button.primary { "Ping" }
+                        }
                         hr;
                         form.auto method="post" action={ (base) "/repeat" } {
                             label { "Repeat " select name="repeat" {
@@ -758,11 +772,12 @@ async fn issue(
         &ctx,
         &format!("{key} {}", issue.title),
         html! {
-            header.head { (path("tracker", &format!("team/{}", issue.prefix), &issue.project, &key)) (menu(&issue, &detail, can)) }
+            header.head { (path("tracker", &format!("team/{}", issue.prefix), &issue.project, &key)) (menu(&issue, &detail, can, &who, ctx.user_id)) }
             div.split.doc data-live="issues" {
                 div {
                     h1 { (issue.title) }
                     (tags(&issue, &detail))
+                    (crate::attention::pinned(&detail.pings, &who, ctx.user_id, &key))
                     (suggestions(&hint, &issue, &who, &base, can))
                     @if !issue.description.is_empty() { div.md { (markdown(&issue.description)) } }
                     @if can {
