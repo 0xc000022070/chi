@@ -246,6 +246,7 @@ fn login_progress(login: Option<&Result<crate::accounts::View, ()>>) -> Markup {
     let view = match login {
         None => return html! {},
         Some(Err(())) => return html! { p.dim { "Another session is signing an account in right now." } },
+        Some(Ok(view)) if view.outcome.as_deref() == Some("succeeded") => return html! {},
         Some(Ok(view)) => view,
     };
     html! {
@@ -315,6 +316,9 @@ async fn account_page(
 }
 
 fn connect(signed_in: bool) -> Markup {
+    if signed_in {
+        return html! { form method="post" action={ (ACCOUNTS) "/codex/logout" } { button { "Sign out of Codex" } } };
+    }
     html! {
         form method="post" action={ (ACCOUNTS) "/codex/login" } {
             button.primary { "Sign in with ChatGPT" }
@@ -327,7 +331,6 @@ fn connect(signed_in: bool) -> Markup {
                 button { "Save key" }
             }
         }
-        @if signed_in { form method="post" action={ (ACCOUNTS) "/codex/logout" } { button { "Sign out of Codex" } } }
     }
 }
 
