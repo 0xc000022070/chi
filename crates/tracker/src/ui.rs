@@ -805,7 +805,7 @@ async fn issue(
                     (activity(&issue, &detail, &who, &ctx, &key))
                     @if can {
                         form.composer method="post" action={ (base) "/comments" } {
-                            textarea name="body" rows="3" required placeholder="Leave a comment. Mention @claude or @codex to ask an agent" aria-label="comment" {}
+                            textarea name="body" rows="3" required placeholder="Leave a comment. Mention @codex to ask an agent" aria-label="comment" {}
                             div.actions { span.dim { "Markdown works" } button.primary { "Comment" } }
                         }
                     }

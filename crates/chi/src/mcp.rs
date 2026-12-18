@@ -86,9 +86,9 @@ fn tools() -> Value {
         ),
         tool(
             "run_agent",
-            "Asks the claude or codex CLI a question: text in, text out, no tools. Waits for the answer unless wait is false. Maintainers only.",
+            "Asks the codex CLI a question: text in, text out, no tools. Waits for the answer unless wait is false. Maintainers only.",
             json!({
-                "agent": { "type": "string", "enum": agents::AGENTS.map(|(name, _)| name), "default": "claude" },
+                "agent": { "type": "string", "enum": agents::AGENTS.map(|(name, _)| name), "default": "codex" },
                 "model": { "type": "string" },
                 "system": { "type": "string" },
                 "prompt": { "type": "string" },

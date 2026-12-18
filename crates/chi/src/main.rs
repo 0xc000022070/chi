@@ -18,7 +18,7 @@ serve reads its settings from the environment:
   CHI_DATA    directory for databases and build files (default ./data)
   CHI_LISTEN  address to bind (default 127.0.0.1:8080)
   CHI_HOOKS   directory of executables; each one gets every event as JSON on stdin
-  CHI_CLAUDE, CHI_CODEX  agent CLIs (default: claude and codex from PATH)
+  CHI_CODEX              agent CLI (default: codex from PATH)
   CHI_AGENT_SLOTS        agent jobs run at once (default 2)
   CHI_GITHUB_SECRET      GitHub webhook secret for POST /api/github (or the github-secret credential)
   CHI_BUILDERS           JSON list of ssh builders: [{name, ssh, system, nix, probe?}], first preferred

@@ -121,6 +121,7 @@ pub(crate) fn command(agent: &str, action: &str) -> Option<&'static [&'static st
         ("claude", "status") => &["auth", "status", "--json"],
         ("codex", "login") => &["login", "--device-auth"],
         ("codex", "logout") => &["logout"],
+        ("codex", "key") => &["login", "--with-access-token"],
         ("codex", "status") => &["login", "status"],
         _ => return None,
     })
@@ -225,7 +226,7 @@ fn exited(status: std::io::Result<std::process::ExitStatus>, seen: &[u8], entere
 }
 
 impl Agents {
-    fn cli(&self, agent: &str) -> PathBuf {
+    pub(crate) fn cli(&self, agent: &str) -> PathBuf {
         self.clis
             .get(agent)
             .cloned()
@@ -308,6 +309,7 @@ impl Agents {
             self.bwrap.as_deref().map(PathBuf::as_path),
             &self.cli(agent),
             args,
+            "",
         )
         .await
         else {
@@ -338,7 +340,7 @@ impl Agents {
         agent: &str,
     ) -> Result<(), Failure> {
         let args = command(agent, "login")
-            .ok_or_else(|| Failure::bad_request("agent is claude or codex"))?;
+            .ok_or_else(|| Failure::bad_request("agent is codex"))?;
         let session = self.reauth(user, headers, "account.login", agent).await?;
         let id = shell::secret();
         let (input, typed) = mpsc::channel(1);
@@ -513,26 +515,55 @@ impl Agents {
         agent: &str,
     ) -> Result<(), Failure> {
         let args = command(agent, "logout")
-            .ok_or_else(|| Failure::bad_request("agent is claude or codex"))?;
-        self.reauth(user, headers, "account.logout", agent).await?;
+            .ok_or_else(|| Failure::bad_request("agent is codex"))?;
+        self.settle(user, headers, ("account.logout", agent), args, "").await
+    }
+
+    pub(crate) async fn add_key(
+        &self,
+        user: &SessionUser,
+        headers: &HeaderMap,
+        key: &str,
+    ) -> Result<(), Failure> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 8192 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(Failure::bad_request("paste the whole access key"));
+        }
+        let args = command("codex", "key").expect("codex takes a key");
+        self.settle(user, headers, ("account.key", "codex"), args, key).await
+    }
+
+    async fn settle(
+        &self,
+        user: &SessionUser,
+        headers: &HeaderMap,
+        (kind, agent): (&str, &str),
+        args: &[&str],
+        input: &str,
+    ) -> Result<(), Failure> {
+        self.reauth(user, headers, kind, agent).await?;
         let outcome = match run::account(
             self.bwrap.as_deref().map(PathBuf::as_path),
             &self.cli(agent),
             args,
+            input,
         )
         .await
         {
             Ok((true, _, _)) => "succeeded".to_owned(),
-            Ok((false, _, _)) => "failed: the CLI exited with an error".to_owned(),
+            Ok((false, stdout, stderr)) => match last_said(&plain(&[stdout, stderr.into_bytes()].concat()), input) {
+                Some(line) => format!("failed: {line}"),
+                None => "failed: the CLI exited with an error".to_owned(),
+            },
             Err(_) => "failed: the CLI did not run".to_owned(),
         };
-        self.account_event(user, "account.logout", agent, &outcome);
+        self.account_event(user, kind, agent, &outcome);
         if outcome == "succeeded" {
             Ok(())
         } else {
             Err(Failure::new(
                 StatusCode::BAD_GATEWAY,
-                &format!("logout {outcome}"),
+                &format!("{} {outcome}", kind.trim_start_matches("account.")),
             ))
         }
     }
@@ -634,6 +665,7 @@ mod tests {
 "auth login") printf 'visit:\r\n\033]8;;https://example.test/oauth?a=1\007\033[94mhttps://example.test/oauth?a=1\033[39m\033]8;;\007\r\nPaste code here if prompted > '; read code; [ "$code" = good ];;
 "auth status") echo '{"loggedIn":true,"email":"me@example.test","subscriptionType":"max"}';;
 "auth logout") exit 0;;
+"login --with-access-token") read key; [ "$key" = good-key ] || { echo 'Error logging in with access token: rejected'; exit 1; };;
 *) exit 9;;
 esac"#;
 
@@ -827,6 +859,22 @@ esac"#;
             .await
             .unwrap();
         until(|| events(&bench).contains("account.logout")).await;
+        std::fs::remove_dir_all(&bench.dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_access_key_goes_in_on_stdin_and_never_into_the_log() {
+        let bench = bench(CLAUDE, LOGIN_TTL).await;
+        let own = headers("chi_session=mine", &[]);
+        sign_in(&bench, &own, None, 0);
+        assert!(bench.agents.add_key(&bench.owner, &own, "two words").await.is_err());
+        let Err(Failure(_, reason)) = bench.agents.add_key(&bench.owner, &own, "bad-key").await else {
+            panic!("a rejected key passed");
+        };
+        assert_eq!(reason, "key failed: Error logging in with access token: rejected");
+        bench.agents.add_key(&bench.owner, &own, "good-key").await.unwrap();
+        until(|| events(&bench).matches("account.key").count() == 2).await;
+        assert!(!events(&bench).contains("bad-key") && !events(&bench).contains("good-key"));
         std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 

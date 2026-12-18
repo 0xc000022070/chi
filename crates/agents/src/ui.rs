@@ -9,7 +9,7 @@ use maud::{Markup, PreEscaped, html};
 use serde::Deserialize;
 use shell::{app_icon, Ctx, Failure, Role, Visit, empty, hub_page, markdown, org_page, path, took, when};
 
-use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Request};
+use crate::{AGENTS, Agents, DEFAULT_TIMEOUT, Health, OPENAI, Request};
 
 const BASE: &str = "agents";
 const ACCOUNTS: &str = "/agents/accounts";
@@ -26,6 +26,7 @@ pub fn routes() -> Router<Agents> {
 pub fn account_routes() -> Router<Agents> {
     Router::new()
         .route(ACCOUNTS, get(account_page))
+        .route("/agents/accounts/key", post(account_key))
         .route("/agents/accounts/{agent}/{action}", post(account_action))
         .route("/agents/accounts/session/{id}/code", post(account_code))
         .route("/agents/accounts/session/{id}/cancel", post(account_cancel))
@@ -68,7 +69,9 @@ async fn jobs(
     Extension(visit): Extension<Visit>,
     Query(Tab { status }): Query<Tab>,
 ) -> Result<Html<String>, Failure> {
-    let rows = agents.jobs(ctx.org_id, &status, 200).await?;
+    let (rows, health) = tokio::join!(agents.jobs(ctx.org_id, &status, 200), agents.health());
+    let rows = rows?;
+    let admin = visit.user.as_ref().is_some_and(crate::accounts::admin);
     Ok(org_page(
         &ctx,
         "Agent jobs",
@@ -76,7 +79,6 @@ async fn jobs(
             header.head {
                 h1 { "Agent jobs" }
                 div.actions {
-                    @if visit.user.as_ref().is_some_and(crate::accounts::admin) { a.button.quiet href=(ACCOUNTS) { "Accounts" } }
                     @if ctx.role >= Role::Maintainer {
                         details.display.wide {
                             summary data-key="c" { "New job" }
@@ -92,12 +94,16 @@ async fn jobs(
                     }
                 }
             }
+            (card(&health, html! {
+                @if admin { a.button href=(ACCOUNTS) { (if health.level == "ok" { "Manage" } else { "Fix" }) } }
+                @else if health.level != "ok" { small.dim { "Ask an admin to fix it." } }
+            }))
             div.tabs data-live="agents" {
                 @for tab in TABS {
                     a href={ (BASE) "?status=" (tab) } aria-current=[(tab == status).then_some("page")] { (if tab.is_empty() { "all" } else { tab }) }
                 }
             }
-            @if rows.is_empty() { (empty("agents", "No jobs", "Mention an agent in an issue, or queue a job here.")) }
+            @if rows.is_empty() { (empty("agents", "No jobs yet", "Mention @codex in a comment on any issue, or queue one with New job. Answers land here.")) }
             @for row in &rows {
                 a.line.tall href={ (BASE) "/" (row.id) } {
                     span class={ "dot " (row.status) } {}
@@ -263,6 +269,16 @@ fn login_progress(login: Option<&Result<crate::accounts::View, ()>>) -> Markup {
     }
 }
 
+fn card(health: &Health, action: Markup) -> Markup {
+    html! {
+        div class={ "signin " (health.level) } {
+            (PreEscaped(OPENAI))
+            div { strong { (health.title) } small { (health.detail) } }
+            (action)
+        }
+    }
+}
+
 async fn account_page(
     State(agents): State<Agents>,
     Extension(visit): Extension<Visit>,
@@ -276,10 +292,7 @@ async fn account_page(
     if !crate::accounts::admin(&user) {
         return Err(Failure::forbidden());
     }
-    let (claude, codex) = tokio::join!(
-        agents.account_status("claude"),
-        agents.account_status("codex")
-    );
+    let ((signed_in, _), health) = tokio::join!(agents.account_status("codex"), agents.health());
     let login = agents.accounts.view(&user, &headers);
     let fresh = agents.shell.fresh_sign_in(&headers).await?;
     let running = matches!(&login, Some(Ok(view)) if view.outcome.is_none());
@@ -289,23 +302,21 @@ async fn account_page(
         html! {
             @if running { script { (PreEscaped("setTimeout(function reload(){document.activeElement.matches('input')?setTimeout(reload,3000):location.reload()},3000)")) } }
             div.gate {
-                h1 { "Agent accounts" }
-                p.dim { "The accounts coding agents run with on this machine." }
+                h1 { "Codex" }
+                p.dim { "Every agent job on this server runs as one Codex account." }
                 (login_progress(login.as_ref()))
-                div.box {
-                    @for (name, title, (logged_in, label)) in [("claude", "Claude", &claude), ("codex", "Codex", &codex)] {
-                        div.item {
-                            span class={ "dot " @if *logged_in { "ok" } } {}
-                            span.title { strong { (title) } small { @if !*logged_in { "Not signed in" } @else if label.is_empty() { "Signed in" } @else { (label) } } }
-                            @if fresh {
-                                form method="post" action={ (ACCOUNTS) "/" (name) "/" (if *logged_in { "logout" } else { "login" }) } {
-                                    button { (if *logged_in { "Sign out" } else { "Sign in" }) }
-                                }
-                            }
-                        }
+                (card(&health, html! {}))
+                @if fresh {
+                    form.key method="post" action={ (ACCOUNTS) "/key" } {
+                        label { "Access key" input name="key" type="password" autocomplete="off" spellcheck="false" required placeholder="Paste a Codex access key"; }
+                        small.dim { "Create one in your ChatGPT account under Codex settings. It replaces the current sign-in." }
+                        button.primary { "Save key" }
                     }
-                }
-                @if !fresh {
+                    div.actions {
+                        form method="post" action={ (ACCOUNTS) "/codex/login" } { button { "Sign in with ChatGPT instead" } }
+                        @if signed_in { form method="post" action={ (ACCOUNTS) "/codex/logout" } { button { "Sign out" } } }
+                    }
+                } @else {
                     form method="post" action={ "/logout?next=" (shell::url_encode(ACCOUNTS)) } {
                         p.dim { (crate::accounts::STALE) }
                         button { "Sign out" }
@@ -315,6 +326,22 @@ async fn account_page(
         },
     )
     .into_response())
+}
+
+#[derive(Deserialize)]
+struct Key {
+    key: String,
+}
+
+async fn account_key(
+    State(agents): State<Agents>,
+    Extension(visit): Extension<Visit>,
+    headers: HeaderMap,
+    Form(form): Form<Key>,
+) -> Result<Redirect, Failure> {
+    let user = visit.user.ok_or_else(Failure::forbidden)?;
+    agents.add_key(&user, &headers, &form.key).await?;
+    Ok(Redirect::to(ACCOUNTS))
 }
 
 async fn account_action(

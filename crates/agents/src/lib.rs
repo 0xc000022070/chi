@@ -1,9 +1,11 @@
 mod accounts;
+mod health;
 mod run;
 mod ui;
 
 pub use run::{RECIPE_SOCKET, Task};
 pub use accounts::same_origin;
+pub use health::{Health, OPENAI};
 pub use ui::SEARCH_HELP;
 
 use std::{
@@ -25,7 +27,7 @@ use serde_json::{Value, json};
 use shell::{Ctx, Db, Failure, Role, Shell, now, utc};
 use tokio::sync::{Notify, broadcast, oneshot};
 
-pub const AGENTS: [(&str, &str); 2] = [("claude", "sonnet"), ("codex", "")];
+pub const AGENTS: [(&str, &str); 1] = [("codex", "")];
 const MAX_PROMPT: usize = 1024 * 1024;
 const MAX_TIMEOUT: i64 = 1800;
 const DEFAULT_TIMEOUT: i64 = 300;
@@ -270,7 +272,7 @@ impl Agents {
 
     pub async fn routine(&self, mut task: Task) -> Result<String, String> {
         let Some((name, model)) = AGENTS.iter().find(|(name, _)| *name == task.agent) else {
-            return Err("agent is claude or codex".to_owned());
+            return Err("agent is codex".to_owned());
         };
         if task.model.is_empty() {
             (*model).clone_into(&mut task.model);
@@ -285,7 +287,7 @@ impl Agents {
 
     pub async fn submit(&self, request: Request) -> Result<i64, Failure> {
         if !AGENTS.iter().any(|(name, _)| *name == request.agent) {
-            return Err(Failure::bad_request("agent is claude or codex"));
+            return Err(Failure::bad_request("agent is codex"));
         }
         if request.prompt.trim().is_empty()
             || request.prompt.len() + request.system.len() > MAX_PROMPT
@@ -478,7 +480,7 @@ impl Agents {
         let text = |key: &str| args[key].as_str().unwrap_or("").to_owned();
         let request = Request {
             org_id: ctx.org_id,
-            agent: args["agent"].as_str().unwrap_or("claude").to_owned(),
+            agent: args["agent"].as_str().unwrap_or("codex").to_owned(),
             model: text("model"),
             system: text("system"),
             prompt: text("prompt"),

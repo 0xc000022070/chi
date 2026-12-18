@@ -461,7 +461,7 @@ fn gather(conn: &mut Connection, org_id: i64, user: i64, viewer: i64) -> Result<
 
 async fn summarize(tracker: &Tracker, ctx: &Ctx, prompt: String, stamp: String) -> Result<Option<String>, Failure> {
     let (org_id, user) = (ctx.org_id, ctx.user_id);
-    let mut request = Request::new(org_id, "claude", prompt, "tracker", &ctx.email);
+    let mut request = Request::new(org_id, "codex", prompt, "tracker", &ctx.email);
     request.system = BRIEF_SYSTEM.to_owned();
     request.timeout = 120;
     let Ok(text) = tracker.agents.run(request).await else { return Ok(None) };
@@ -481,8 +481,7 @@ async fn summarize(tracker: &Tracker, ctx: &Ctx, prompt: String, stamp: String) 
 }
 
 async fn brief(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Response, Failure> {
-    let ready = tracker.agents.account_checks().await.iter().any(|check| check.name == "claude" && check.status == "pass");
-    if !ready {
+    if tracker.agents.health().await.level == "bad" {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let (org_id, user, viewer) = (ctx.org_id, ctx.user_id, crate::viewer(&ctx));

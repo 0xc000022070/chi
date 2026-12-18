@@ -119,7 +119,7 @@ struct Step {
 struct AgentStep {
     prompt: String,
     output: String,
-    #[serde(default = "claude")]
+    #[serde(default = "codex")]
     cli: String,
     #[serde(default)]
     model: String,
@@ -131,8 +131,8 @@ fn step_timeout() -> u64 {
     600
 }
 
-fn claude() -> String {
-    "claude".to_owned()
+fn codex() -> String {
+    "codex".to_owned()
 }
 
 fn plain(name: &str) -> bool {

@@ -24,7 +24,7 @@ pub fn tools() -> Vec<Tool> {
         "status": { "type": "string", "enum": STATUSES },
         "priority": { "type": "string", "enum": PRIORITIES },
         "estimate": { "type": "integer", "minimum": 0 },
-        "assignee": { "type": "string", "description": "handle, email, me, claude, codex, or empty to clear" },
+        "assignee": { "type": "string", "description": "handle, email, me, codex, or empty to clear" },
         "project": { "type": "string", "description": "project prefix or name; required on create" },
         "milestone": { "type": "string", "description": "milestone name in the issue's project, empty to clear" },
         "parent": { "type": "string", "description": "parent issue id, empty to clear" },
@@ -69,7 +69,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         (
             "save_comment",
-            "Posts a comment, or edits (body) or deletes (delete) comment id. Mentioning @claude or @codex asks that agent to answer.",
+            "Posts a comment, or edits (body) or deletes (delete) comment id. Mentioning @codex asks that agent to answer.",
             json!({ "issue": key, "id": id, "body": text, "delete": { "type": "boolean" } }),
             &[],
             false,

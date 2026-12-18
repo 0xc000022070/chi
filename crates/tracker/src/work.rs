@@ -317,6 +317,7 @@ fn tabs(base: &str, current: &str, tabs: &[(&str, &str)]) -> Markup {
 async fn nav(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> Result<Json<serde_json::Value>, Failure> {
     let (org_id, user, viewer) = (ctx.org_id, ctx.user_id, crate::viewer(&ctx));
     let (hidden, seen) = (store::hidden(viewer), store::seen(viewer));
+    let health = tracker.agents.health();
     let (unread, teams) = tracker
         .db
         .call(move |conn| {
@@ -350,7 +351,12 @@ async fn nav(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> 
             json!({ "key": key, "name": name, "links": links })
         })
         .collect();
-    Ok(Json(json!({ "unread": unread, "teams": teams })))
+    let health = health.await;
+    let alerts: Vec<_> = (ctx.apps.contains(&"agents") && health.level != "ok")
+        .then(|| json!(["agents", health.title, health.level]))
+        .into_iter()
+        .collect();
+    Ok(Json(json!({ "unread": unread, "teams": teams, "alerts": alerts })))
 }
 
 async fn my_issues(

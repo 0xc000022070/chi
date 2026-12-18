@@ -329,12 +329,13 @@ pub async fn account(
     bwrap: Option<&Path>,
     cli: &Path,
     args: &[&str],
+    input: &str,
 ) -> Result<(bool, Vec<u8>, String), String> {
     let dir = scratch("account")?;
     let args = args.iter().map(|arg| (*arg).to_owned()).collect();
     let outcome = tokio::time::timeout(
         Duration::from_secs(30),
-        execute(bwrap, cli, &dir, args, String::new(), Default::default()),
+        execute(bwrap, cli, &dir, args, input.to_owned(), Default::default()),
     )
     .await;
     let _ = std::fs::remove_dir_all(&dir);

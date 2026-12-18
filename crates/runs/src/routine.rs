@@ -17,7 +17,7 @@ pub struct Filing {
 }
 
 pub(crate) fn agent(spec: &Value) -> &str {
-    spec["agent"].as_str().unwrap_or("claude")
+    spec["agent"].as_str().unwrap_or("codex")
 }
 
 pub(crate) fn output(spec: &Value) -> &str {
@@ -298,7 +298,7 @@ mod tests {
         );
         let spec = json!({ "recipes": ["check", "bad name"], "output": "pr" });
         assert_eq!(recipes(&spec), ["check"]);
-        assert_eq!((agent(&spec), output(&json!({}))), ("claude", "note"));
+        assert_eq!((agent(&spec), output(&json!({}))), ("codex", "note"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
