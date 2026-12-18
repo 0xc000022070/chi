@@ -17,7 +17,6 @@ use crate::{Agents, run};
 
 pub(crate) const LOGIN_TTL: Duration = Duration::from_secs(900);
 const MAX_PROMPT: usize = 64 * 1024;
-pub(crate) const STALE: &str = "sign in again to change agent accounts";
 
 #[derive(Clone)]
 pub(crate) struct Accounts {
@@ -256,9 +255,6 @@ impl Agents {
                     "too many account attempts, wait a few minutes",
                 ));
             }
-            if !self.shell.fresh_sign_in(headers).await? {
-                return Err(Failure::new(StatusCode::FORBIDDEN, STALE));
-            }
             if self.accounts.busy() {
                 return Err(Failure::new(
                     StatusCode::CONFLICT,
@@ -269,11 +265,6 @@ impl Agents {
         }
         .await;
         if let Err(Failure(_, reason)) = &gate {
-            let reason = if reason == STALE {
-                "stale sign-in"
-            } else {
-                reason
-            };
             self.account_event(user, kind, agent, &format!("refused: {reason}"));
         }
         gate
@@ -732,41 +723,28 @@ esac"#;
     }
 
     #[tokio::test]
-    async fn a_change_needs_a_fresh_sign_in_and_is_rate_limited() {
+    async fn account_changes_are_rate_limited() {
         let bench = bench(CLAUDE, LOGIN_TTL).await;
-        let (stale, sso, unknown, fresh) = (
-            headers("chi_session=stale", &[]),
-            headers("chi_session=sso", &[]),
-            headers("chi_session=unknown", &[]),
-            headers("chi_session=fresh", &[]),
-        );
-        sign_in(&bench, &stale, None, 11 * 60);
-        sign_in(&bench, &sso, Some(1), 11 * 60);
-        sign_in(&bench, &fresh, None, 0);
-        for own in [&stale, &sso, &unknown, &stale] {
-            let Err(Failure(status, reason)) =
-                bench.agents.begin_login(&bench.owner, own, "claude").await
-            else {
-                panic!("a stale sign-in started a login");
-            };
-            assert_eq!((status, reason.as_str()), (StatusCode::FORBIDDEN, STALE));
-        }
-        let Err(Failure(status, _)) = bench.agents.logout(&bench.owner, &stale, "claude").await
-        else {
-            panic!("a stale sign-in logged out");
-        };
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        let Err(Failure(status, _)) = bench
+        let own = headers("chi_session=mine", &[]);
+        sign_in(&bench, &own, None, 0);
+        bench
             .agents
-            .begin_login(&bench.owner, &fresh, "claude")
+            .begin_login(&bench.owner, &own, "claude")
             .await
+            .unwrap();
+        for _ in 0..4 {
+            let Err(Failure(status, _)) = bench.agents.begin_login(&bench.owner, &own, "claude").await
+            else {
+                panic!("a second login started while one runs");
+            };
+            assert_eq!(status, StatusCode::CONFLICT);
+        }
+        let Err(Failure(status, _)) = bench.agents.begin_login(&bench.owner, &own, "claude").await
         else {
             panic!("the sixth attempt was not limited");
         };
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        until(|| events(&bench).matches("refused: stale sign-in").count() == 5).await;
-        assert!(events(&bench).contains("refused: too many account attempts"));
-        assert!(bench.agents.accounts.view(&bench.owner, &fresh).is_none());
+        until(|| events(&bench).contains("refused: too many account attempts")).await;
         std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 

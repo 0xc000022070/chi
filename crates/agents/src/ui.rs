@@ -295,7 +295,6 @@ async fn account_page(
     let admin = crate::accounts::admin(&user);
     let ((signed_in, _), health) = tokio::join!(agents.account_status("codex"), agents.health());
     let login = agents.accounts.view(&user, &headers);
-    let fresh = agents.shell.fresh_sign_in(&headers).await?;
     let running = matches!(&login, Some(Ok(view)) if view.outcome.is_none());
     Ok(hub_page(
         "Agent accounts",
@@ -308,25 +307,14 @@ async fn account_page(
                 (card(&health, html! {}))
                 (login_progress(login.as_ref()))
                 @if !admin { p.dim { "Only a server admin can connect Codex." } }
-                @else if !running { (connect(fresh, signed_in, &user.email)) }
+                @else if !running { (connect(signed_in)) }
             }
         },
     )
     .into_response())
 }
 
-fn connect(fresh: bool, signed_in: bool, email: &str) -> Markup {
-    if !fresh {
-        return html! {
-            form.key method="post" action="/login" {
-                p.dim { "To connect Codex, confirm it's you. You stay signed in either way." }
-                input type="hidden" name="email" value=(email);
-                input type="hidden" name="next" value=(ACCOUNTS);
-                label { "Your chi password" input name="password" type="password" autocomplete="current-password" required; }
-                button.primary { "Confirm" }
-            }
-        };
-    }
+fn connect(signed_in: bool) -> Markup {
     html! {
         form method="post" action={ (ACCOUNTS) "/codex/login" } {
             button.primary { "Sign in with ChatGPT" }
