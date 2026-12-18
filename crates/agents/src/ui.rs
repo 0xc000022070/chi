@@ -308,19 +308,22 @@ async fn account_page(
                 (card(&health, html! {}))
                 (login_progress(login.as_ref()))
                 @if !admin { p.dim { "Only a server admin can connect Codex." } }
-                @else if !running { (connect(fresh, signed_in)) }
+                @else if !running { (connect(fresh, signed_in, &user.email)) }
             }
         },
     )
     .into_response())
 }
 
-fn connect(fresh: bool, signed_in: bool) -> Markup {
+fn connect(fresh: bool, signed_in: bool, email: &str) -> Markup {
     if !fresh {
         return html! {
-            form method="post" action={ "/logout?next=" (shell::url_encode(ACCOUNTS)) } {
-                p.dim { "To connect Codex, confirm it's you by signing in to chi again." }
-                button.primary { "Sign in again" }
+            form.key method="post" action="/login" {
+                p.dim { "To connect Codex, confirm it's you. You stay signed in either way." }
+                input type="hidden" name="email" value=(email);
+                input type="hidden" name="next" value=(ACCOUNTS);
+                label { "Your chi password" input name="password" type="password" autocomplete="current-password" required; }
+                button.primary { "Confirm" }
             }
         };
     }
