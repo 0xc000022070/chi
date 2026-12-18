@@ -56,7 +56,7 @@ public final class Main extends Activity {
     private static final int[] ICONS = {R.drawable.tab_home, R.drawable.tab_activity, R.drawable.tab_inbox, R.drawable.tab_search};
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final String INSTALLED = "app.chi.INSTALLED";
-    private static final List<String> RESERVED = List.of("api", "login", "logout", "orgs", "invite", "sso", "callback");
+    private static final List<String> RESERVED = List.of("agents", "api", "login", "logout", "orgs", "invite", "sso", "callback", "mcp", "authorize", "token", "register");
 
     private final ImageView[] icons = new ImageView[TABS.length];
     private final TextView[] names = new TextView[TABS.length];
