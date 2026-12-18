@@ -187,7 +187,9 @@ public final class Main extends Activity {
         }
 
         if (state == null || web.restoreState(state) == null) {
-            web.loadUrl(getPreferences(MODE_PRIVATE).getString("last", HOME));
+            String last = getPreferences(MODE_PRIVATE).getString("last", HOME);
+            List<String> saved = Uri.parse(last).getPathSegments();
+            web.loadUrl(saved.isEmpty() || RESERVED.contains(saved.get(0)) ? HOME : last);
         }
         registerReceiver(installed, new IntentFilter(INSTALLED), INSTALLED, null, RECEIVER_NOT_EXPORTED);
         new Thread(this::fetchUpdate).start();
