@@ -254,8 +254,11 @@ fn login_progress(login: Option<&Result<crate::accounts::View, ()>>) -> Markup {
             @if let Some(outcome) = &view.outcome {
                 p { "Login " (outcome) "." }
             } @else {
-                @if !view.url.is_empty() { p { "Open " a href=(view.url) target="_blank" rel="noopener noreferrer" { (view.url) } } }
-                @if !view.code.is_empty() { p { "and enter the code " code { (view.code) } } }
+                @if !view.code.is_empty() { p { "Your code" } code.otp { (view.code) } }
+                @if !view.url.is_empty() {
+                    a.button.primary href=(view.url) target="_blank" rel="noopener noreferrer" { "Open the sign-in page" }
+                    small.dim { "Sign in with your ChatGPT account and enter the code. If it refuses the code, turn on device code sign-in for Codex under Security in ChatGPT settings." }
+                }
                 @if view.url.is_empty() && view.code.is_empty() { p.dim { "Waiting for the CLI…" } }
                 @if view.awaiting_code {
                     form method="post" action={ (ACCOUNTS) "/session/" (view.id) "/code" } {
@@ -289,9 +292,7 @@ async fn account_page(
             Redirect::to(&format!("/login?next={}", shell::url_encode(ACCOUNTS))).into_response(),
         );
     };
-    if !crate::accounts::admin(&user) {
-        return Err(Failure::forbidden());
-    }
+    let admin = crate::accounts::admin(&user);
     let ((signed_in, _), health) = tokio::join!(agents.account_status("codex"), agents.health());
     let login = agents.accounts.view(&user, &headers);
     let fresh = agents.shell.fresh_sign_in(&headers).await?;
@@ -304,28 +305,39 @@ async fn account_page(
             div.gate {
                 h1 { "Codex" }
                 p.dim { "Every agent job on this server runs as one Codex account." }
-                (login_progress(login.as_ref()))
                 (card(&health, html! {}))
-                @if fresh {
-                    form.key method="post" action={ (ACCOUNTS) "/key" } {
-                        label { "Access key" input name="key" type="password" autocomplete="off" spellcheck="false" required placeholder="Paste a Codex access key"; }
-                        small.dim { "Create one in your ChatGPT account under Codex settings. It replaces the current sign-in." }
-                        button.primary { "Save key" }
-                    }
-                    div.actions {
-                        form method="post" action={ (ACCOUNTS) "/codex/login" } { button { "Sign in with ChatGPT instead" } }
-                        @if signed_in { form method="post" action={ (ACCOUNTS) "/codex/logout" } { button { "Sign out" } } }
-                    }
-                } @else {
-                    form method="post" action={ "/logout?next=" (shell::url_encode(ACCOUNTS)) } {
-                        p.dim { (crate::accounts::STALE) }
-                        button { "Sign out" }
-                    }
-                }
+                (login_progress(login.as_ref()))
+                @if !admin { p.dim { "Only a server admin can connect Codex." } }
+                @else if !running { (connect(fresh, signed_in)) }
             }
         },
     )
     .into_response())
+}
+
+fn connect(fresh: bool, signed_in: bool) -> Markup {
+    if !fresh {
+        return html! {
+            form method="post" action={ "/logout?next=" (shell::url_encode(ACCOUNTS)) } {
+                p.dim { "To connect Codex, confirm it's you by signing in to chi again." }
+                button.primary { "Sign in again" }
+            }
+        };
+    }
+    html! {
+        form method="post" action={ (ACCOUNTS) "/codex/login" } {
+            button.primary { "Sign in with ChatGPT" }
+            small.dim { "You get a link and a one-time code. Open the link on any device, your phone works, and type the code." }
+        }
+        details {
+            summary { "Use an access key instead" }
+            form.key method="post" action={ (ACCOUNTS) "/key" } {
+                label { "Access key" input name="key" type="password" autocomplete="off" spellcheck="false" required placeholder="Paste a Codex access key"; }
+                button { "Save key" }
+            }
+        }
+        @if signed_in { form method="post" action={ (ACCOUNTS) "/codex/logout" } { button { "Sign out of Codex" } } }
+    }
 }
 
 #[derive(Deserialize)]

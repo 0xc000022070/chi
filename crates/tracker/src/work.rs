@@ -353,7 +353,7 @@ async fn nav(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>) -> 
         .collect();
     let health = health.await;
     let alerts: Vec<_> = (ctx.apps.contains(&"agents") && health.level != "ok")
-        .then(|| json!(["agents", health.title, health.level]))
+        .then(|| json!(["/agents/accounts", health.title, health.level]))
         .into_iter()
         .collect();
     Ok(Json(json!({ "unread": unread, "teams": teams, "alerts": alerts })))

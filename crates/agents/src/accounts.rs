@@ -15,7 +15,7 @@ use tokio::{
 
 use crate::{Agents, run};
 
-pub(crate) const LOGIN_TTL: Duration = Duration::from_secs(300);
+pub(crate) const LOGIN_TTL: Duration = Duration::from_secs(900);
 const MAX_PROMPT: usize = 64 * 1024;
 pub(crate) const STALE: &str = "sign in again to change agent accounts";
 
