@@ -8,7 +8,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use maud::{Markup, html};
+use maud::{Markup, PreEscaped, html};
 use rusqlite::{Connection, OptionalExtension, Result};
 use serde::Deserialize;
 use shell::{Ctx, Failure, Item, Role, markdown, now, when};
@@ -19,6 +19,8 @@ use crate::{
 };
 
 const MAX_NOTE: usize = 2000;
+pub const CHEVRON: &str = r#"<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+const PEEK: &str = "const p=this.parentNode,o=p.classList.toggle('open'),s=this.dataset.src;this.setAttribute('aria-expanded',o);if(s){delete this.dataset.src;fetch(s).then(r=>r.ok?r.text():Promise.reject()).then(h=>p.insertAdjacentHTML('beforeend',h),()=>this.dataset.src=s)}";
 const BRIEF_SYSTEM: &str = "You brief a teammate who just opened the chi issue tracker after being away. \
 Lead with what they are asked to do, then what changed. At most six short Markdown bullets, refer to issues by their ids, no preamble.";
 
@@ -29,6 +31,7 @@ pub fn routes() -> Router<Tracker> {
         .route("/pings/{id}/done", post(done))
         .route("/catchup/read", post(read_all))
         .route("/catchup/brief", get(brief))
+        .route("/issues/{key}/peek", get(glance))
 }
 
 pub struct Ping {
@@ -209,9 +212,15 @@ fn said(comment: &Comment, who: &People, new: bool) -> Markup {
     }
 }
 
-fn peek(issue: &Issue, comments: &[Comment], history: &[Event], since: i64, mine: &[Ping], who: &People) -> Markup {
+pub fn chev(src: Option<String>) -> Markup {
+    html! { button.chev type="button" aria-expanded="false" aria-label="Preview" data-src=[src] onclick=(PEEK) { (PreEscaped(CHEVRON)) } }
+}
+
+fn peek(issue: &Issue, comments: &[Comment], history: &[Event], since: i64, mine: &[Ping], who: &People, me: i64) -> Markup {
     let top: Vec<&Comment> = comments.iter().filter(|c| c.parent.is_none()).collect();
     let last = &top[top.len().saturating_sub(2)..];
+    let changed: Vec<&Event> = history.iter().filter(|event| event.at > since && event.actor != Some(me)).collect();
+    let changed = &changed[changed.len().saturating_sub(3)..];
     html! {
         div.peek {
             @for ping in mine {
@@ -220,9 +229,11 @@ fn peek(issue: &Issue, comments: &[Comment], history: &[Event], since: i64, mine
                     button.ghost { "Done" }
                 }
             }
+            @for event in changed { (did(event, who)) }
             @for comment in last { (said(comment, who, comment.created_at > since)) }
-            @if last.is_empty() {
-                @if let Some(event) = history.last() { (did(event, who)) }
+            @if last.is_empty() && changed.is_empty() {
+                @if !issue.description.trim().is_empty() { p { (plain(&issue.description, 280)) } }
+                @else if let Some(event) = history.last() { (did(event, who)) }
                 @else { p.dim { "No comments yet" } }
             }
             a href={ "issues/" (issue.identifier()) } { "Open " (issue.identifier()) }
@@ -280,10 +291,15 @@ impl Tracker {
             .map(|(key, comments, history, read, mine, issue)| {
                 let since = read.map_or(i64::MAX, |(at, _)| at);
                 let unread = read.is_some_and(|(at, flag)| flag || comments.iter().any(|c| c.created_at > at && c.author != Some(user)));
-                (key, Peek { unread, body: peek(&issue, &comments, &history, since, &mine, &who) })
+                (key, Peek { unread, body: peek(&issue, &comments, &history, since, &mine, &who, user) })
             })
             .collect())
     }
+}
+
+async fn glance(State(tracker): State<Tracker>, Extension(ctx): Extension<Ctx>, Path(key): Path<String>) -> Result<Html<String>, Failure> {
+    let peek = tracker.peeks(&ctx, vec![key]).await?.into_values().next().ok_or_else(Failure::not_found)?;
+    Ok(Html(peek.body.into_string()))
 }
 
 pub fn pinned(pings: &[Ping], who: &People, me: i64, key: &str) -> Markup {

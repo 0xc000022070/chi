@@ -33,9 +33,7 @@ const CHIPS: [&str; 10] = [
     "in:inbox",
 ];
 const FEEDS: [(&str, &str); 4] = [("work", "Tracker"), ("errors", "Errors"), ("builds", "CI/CD"), ("agents", "Agents")];
-const PEEK: &str = "const o=this.parentNode.classList.toggle('open');this.setAttribute('aria-expanded',o)";
 const AWAY: &str = "const d=document.getElementById('catchup'),b=d.querySelector('.brief[data-src]');d.showModal();if(b){const s=b.dataset.src;delete b.dataset.src;fetch(s).then(r=>r.status==200?r.text():'').then(h=>{if(h)b.innerHTML=h;else b.remove()},()=>b.remove())}";
-const CHEVRON: &str = r#"<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 const RECENT: &str = "const K='chi-searches '+document.baseURI,q=(new URLSearchParams(location.search).get('q')||'').trim(),r=JSON.parse(localStorage.getItem(K)||'[]').filter(x=>x!==q);
 if(q)localStorage.setItem(K,JSON.stringify([q,...r].slice(0,8)));
 else if(r.length){const box=document.getElementById('recent'),h=document.createElement('h2');h.textContent='Recent searches';box.append(h);for(const x of r){const a=document.createElement('a');a.className='line';a.href='search?q='+encodeURIComponent(x);const t=document.createElement('span');t.className='title';t.textContent=x;a.append(t);box.append(a)}}";
@@ -181,10 +179,17 @@ fn peeked(item: &Item, peeks: &HashMap<String, tracker::Peek>) -> Markup {
     html! {
         div.peeked {
             (line(item, peek.unread))
-            button.chev type="button" aria-expanded="false" aria-label="Preview" onclick=(PEEK) { (PreEscaped(CHEVRON)) }
+            (tracker::chev(None))
             (peek.body)
         }
     }
+}
+
+fn lazy(item: &Item) -> Markup {
+    if !item.url.starts_with("issues/") {
+        return row(item);
+    }
+    html! { div.peeked { (row(item)) (tracker::chev(Some(format!("{}/peek", item.url)))) } }
 }
 
 fn section(name: &str, href: &str, hot: bool, n: String, app: &str, items: &[&Item], peeks: &HashMap<String, tracker::Peek>) -> Markup {
@@ -206,7 +211,7 @@ fn away(attention: &tracker::Attention) -> Markup {
             button.away type="button" onclick=(AWAY) {
                 (app_icon("bell"))
                 span { b { "While you were away" } small { (counts.join(" · ")) } }
-                (PreEscaped(CHEVRON))
+                (PreEscaped(tracker::CHEVRON))
             }
             (dialog)
         }
@@ -343,7 +348,7 @@ fn feed(items: &[Item]) -> Markup {
     html! {
         @for (i, item) in items.iter().enumerate() {
             @if i == 0 || date(items[i - 1].at) != date(item.at) { h2.day { (heading(&date(item.at), &today, &yesterday)) } }
-            (row(item))
+            (lazy(item))
         }
     }
 }
@@ -420,7 +425,7 @@ async fn home(
             .and_then(|uri| Query::<SearchQuery>::try_from_uri(&uri).ok());
         let found = match saved {
             Some(Query(saved)) if !saved.q.trim().is_empty() => match apps.search(&ctx, saved.q.trim(), 3).await {
-                Ok(outcome) => outcome.shown(&saved.tab, 3).into_iter().map(row).collect(),
+                Ok(outcome) => outcome.shown(&saved.tab, 3).into_iter().map(lazy).collect(),
                 Err(Failure(StatusCode::BAD_REQUEST, _)) => Vec::new(),
                 Err(failure) => return Err(failure),
             },

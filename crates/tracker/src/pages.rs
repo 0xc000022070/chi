@@ -558,6 +558,11 @@ async fn inbox(
 }
 
 fn notice(item: &store::Notification, who: &crate::People) -> Markup {
+    let src = item.plan.is_none().then(|| format!("issues/{}/peek", item.issue));
+    html! { div.peeked { (notice_line(item, who)) @if src.is_some() { (crate::chev(src)) } } }
+}
+
+fn notice_line(item: &store::Notification, who: &crate::People) -> Markup {
     html! {
         div.line.tall.notice.unread[!item.read] {
             (avatar(who, item.actor))

@@ -30,7 +30,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use shell::{Ctx, Db, Failure, Person, Role, Shell, identifiers, secret};
 
-pub use attention::{Attention, Peek};
+pub use attention::{Attention, CHEVRON, Peek, chev};
 pub use feed::SCOPES;
 pub use linear::import as import_linear;
 pub use mcp::tools;
