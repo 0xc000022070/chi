@@ -91,6 +91,8 @@
 
       notes-format = pkgs.runCommand "chi-notes-format" {} ''
         export CHI_WORK=$PWD
+        ${notes}/bin/notes-format
+        test ! -e notes.md
         printf '%s\n' '- uno' '===KNOWN_BUGS===' 'nada' '===TECHNICAL===' '- detalle' > notes-raw.txt
         ${notes}/bin/notes-format
         diff notes.md - <<'EOF'

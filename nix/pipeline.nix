@@ -109,6 +109,7 @@ in rec {
       optional = true;
       runtimeInputs = [pkgs.gawk];
       script = ''
+        [ -s "$CHI_WORK/notes-raw.txt" ] || exit 0
         awk -v changes=${lib.escapeShellArg changes} -v bugs=${lib.escapeShellArg knownBugs} -v technical=${lib.escapeShellArg technical} '
           BEGIN { print "## " changes }
           /^===KNOWN_BUGS===[[:space:]]*$/ { print "\n## " bugs; next }
