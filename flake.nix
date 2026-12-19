@@ -24,7 +24,16 @@
 
     packages = nixpkgs.lib.recursiveUpdate (systems (system: {
       default = (pkgsFor system).callPackage ./package.nix {};
-    })) {x86_64-linux = chi.packages;};
+    })) {
+      x86_64-linux = chi.packages;
+      aarch64-linux.pipeline-android-steps = let
+        pipeline = self.lib.pipeline (pkgsFor "aarch64-linux");
+      in
+        pipeline.mkPipeline {
+          name = "pipeline-android-steps";
+          steps = [(pipeline.steps.releaseNotes {})];
+        };
+    };
 
     lib.pipeline = import ./nix/pipeline.nix;
 

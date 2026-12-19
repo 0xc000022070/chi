@@ -56,15 +56,13 @@ in {
       }
     ];
     install = "manual";
-    steps = false;
+    steps = true;
   };
 
   routines = {
     review = {
       on.event = "push";
       skill = "review";
-      agent = "claude";
-      model = "";
       timeout = 1800;
       output = "note";
       recipes = ["check" "test"];
@@ -72,8 +70,6 @@ in {
     deps-update = {
       on.cron = "0 9 */2 * *";
       skill = "deps-update";
-      agent = "claude";
-      model = "";
       timeout = 3600;
       output = "pr";
       recipes = ["check" "test"];

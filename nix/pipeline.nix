@@ -66,6 +66,7 @@ in rec {
       maxDiffBytes ? 300000,
     }: {
       inherit name;
+      optional = true;
       runtimeInputs = [pkgs.jq pkgs.coreutils];
       script = ''
         {
@@ -85,11 +86,12 @@ in rec {
 
     notesAgent = {
       name ? "notes-agent",
-      cli ? "claude",
+      cli ? "codex",
       model ? "",
       timeout ? 900,
     }: {
       inherit name timeout;
+      optional = true;
       agent = {
         inherit cli model;
         prompt = "notes-prompt.txt";
@@ -104,6 +106,7 @@ in rec {
       technical ? "Técnico",
     }: {
       inherit name;
+      optional = true;
       runtimeInputs = [pkgs.gawk];
       script = ''
         awk -v changes=${lib.escapeShellArg changes} -v bugs=${lib.escapeShellArg knownBugs} -v technical=${lib.escapeShellArg technical} '
@@ -116,7 +119,7 @@ in rec {
     };
 
     releaseNotes = {
-      cli ? "claude",
+      cli ? "codex",
       model ? "",
       instructions ? notesInstructions,
     }: [
