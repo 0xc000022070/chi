@@ -42,6 +42,7 @@ fn script(job: &Job, builder: &Builder, nonce: &str) -> String {
         ("CHI_BUILD", job.id.to_string()),
         ("CHI_BUILDER", quote(&builder.name)),
         ("CHI_SYSTEM", quote(&builder.system)),
+        ("TMPDIR", "\"$root/tmp\"".to_owned()),
     ];
     if job.build {
         env.push(("CHI_OUT", "\"$tmp/out\"".to_owned()));
@@ -78,7 +79,7 @@ echo "$(ps -o pgid= -p $$ | tr -d ' ') {nonce}" > "$lock"
   set -e
   cd "$tmp"
   tar -xf -
-  mkdir -p "$root/work" "$tmp/out"
+  mkdir -p "$root/work" "$root/tmp" "$tmp/out"
   if [ -d "$root/flake" ]; then chmod -R u+w "$root/flake"; rm -rf "$root/flake"; fi
   mv "$tmp/src" "$root/flake"
   cd "$root/flake"
