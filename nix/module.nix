@@ -151,8 +151,10 @@ in {
           ++ lib.optional (cfg.githubSecretFile != null) "github-secret:${cfg.githubSecretFile}"
           ++ lib.optional (cfg.sshKeyFile != null) "ssh-key:${cfg.sshKeyFile}";
         DynamicUser = true;
-        StateDirectory = "chi";
+        # systemd mounts a DynamicUser state dir noexec; local runs execute repo scripts from builder.
+        StateDirectory = ["chi" "chi/builder"];
         StateDirectoryMode = "0700";
+        ExecPaths = ["/var/lib/chi/builder"];
         Restart = "on-failure";
         NoNewPrivileges = true;
         PrivateTmp = true;
