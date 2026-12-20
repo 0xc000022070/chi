@@ -57,14 +57,14 @@ pub fn secret(
 ) -> Result<PathBuf, String> {
     let ours = format!("{org}.{}", repo.name);
     let owner = crate::slug(&repo.url).map(|slug| slug.replace('/', "."));
-    let mut names: Vec<String> = owner
+    let prefixes: Vec<String> = owner.into_iter().chain([ours]).collect();
+    let mut names: Vec<String> = prefixes
         .iter()
-        .chain([&ours])
         .filter(|_| !env.is_empty())
         .map(|prefix| format!("{prefix}.{env}.{name}"))
+        .chain(prefixes.iter().map(|prefix| format!("{prefix}.{name}")))
         .collect();
     names.dedup();
-    names.push(format!("{ours}.{name}"));
     dir.and_then(|dir| {
         names
             .iter()
@@ -867,6 +867,11 @@ mod tests {
         std::fs::write(dir.join("owner.app.staging.key"), "github").unwrap();
         assert_eq!(found("staging").unwrap(), dir.join("owner.app.staging.key"));
         assert_eq!(found("").unwrap(), dir.join("acme.app.key"));
+        std::fs::write(dir.join("owner.app.key"), "github").unwrap();
+        assert_eq!(found("").unwrap(), dir.join("owner.app.key"));
+        std::fs::remove_file(dir.join("owner.app.staging.key")).unwrap();
+        std::fs::remove_file(dir.join("acme.app.staging.key")).unwrap();
+        assert_eq!(found("staging").unwrap(), dir.join("owner.app.key"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
