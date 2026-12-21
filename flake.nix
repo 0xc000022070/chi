@@ -83,6 +83,7 @@
                 suffix = "qa-b";
                 package = "com.example.qab";
                 label = "Example QA B";
+                patch = pkgs.writeShellScriptBin "qa-b-patch" "test -f AndroidManifest.xml";
               }
             ];
           })

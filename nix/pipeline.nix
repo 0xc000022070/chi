@@ -20,12 +20,19 @@ pkgs: let
       text = step.script;
     });
 
-  aapt =
-    if lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.aapt
-    then pkgs.aapt
+  # apktool's own aapt2 accepts the $-prefixed inline resources stock aapt2 refuses; it is a static x86_64 binary.
+  aapt = let
+    bundled = pkgs.runCommand "apktool-aapt2" {nativeBuildInputs = [pkgs.unzip];} ''
+      install -d $out/bin
+      unzip -p ${pkgs.apktool.src} prebuilt/linux/aapt2 > $out/bin/aapt2
+      chmod 755 $out/bin/aapt2
+    '';
+  in
+    if pkgs.stdenv.hostPlatform.isx86_64
+    then bundled
     else
       pkgs.writeShellScriptBin "aapt2" ''
-        exec ${pkgs.qemu-user}/bin/qemu-x86_64 ${lib.getExe (import pkgs.path {system = "x86_64-linux";}).aapt} "$@"
+        exec ${pkgs.qemu-user}/bin/qemu-x86_64 ${bundled}/bin/aapt2 "$@"
       '';
 
   notesInstructions = ''
@@ -157,23 +164,24 @@ in rec {
       name ? "apk-variants",
       keystoreSecret ? "keystore",
       passwordSecret ? "keystore-password",
+      keyPasswordSecret ? null,
       tags ? null,
     }:
       assert lib.assertMsg (lib.all (v: plain v.suffix && builtins.match "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+" v.package != null) variants)
       "apk variants need a plain suffix and a valid application id"; {
         inherit name tags;
-        secrets = [keystoreSecret passwordSecret];
+        secrets = [keystoreSecret passwordSecret] ++ lib.optional (keyPasswordSecret != null) keyPasswordSecret;
         timeout = 1800;
         runtimeInputs = [(pkgs.apktool.override {inherit aapt;}) pkgs.apksigner pkgs.perl pkgs.coreutils];
         script = ''
           shopt -s nullglob
-          install -m 755 ${lib.getExe aapt} /tmp/aapt2
+          install -m 755 ${aapt}/bin/aapt2 /tmp/aapt2
           for apk in "$CHI_IN"/artifacts/*.apk; do
             base=$(basename "$apk" .apk)
             rm -rf /tmp/decoded
             apktool d -f -s -o /tmp/decoded "$apk" > /dev/null
             from=$(perl -ne 'print $1 and exit if /<manifest[^>]*\bpackage="([^"]+)"/' /tmp/decoded/AndroidManifest.xml)
-            while IFS=$'\t' read -r suffix to label; do
+            while IFS=$'\t' read -r suffix to patch label; do
               rm -rf /tmp/variant && cp -r /tmp/decoded /tmp/variant
               FROM="$from" TO="$to" perl -pi -e '
                 my ($f, $t) = ($ENV{FROM}, $ENV{TO});
@@ -184,14 +192,15 @@ in rec {
               if [ -n "$label" ] && [ -f /tmp/variant/res/values/strings.xml ]; then
                 LABEL="$label" perl -pi -e 'BEGIN { ($l = $ENV{LABEL}) =~ s/&/&amp;/g; $l =~ s/</&lt;/g; $l =~ s/([\x27"])/\\$1/g } s{(<string name="app_name"[^>]*>)[^<]*}{$1$l}' /tmp/variant/res/values/strings.xml
               fi
+              if [ "$patch" != - ]; then (cd /tmp/variant && FROM="$from" TO="$to" "$patch"); fi
               apktool b --aapt /tmp/aapt2 -o /tmp/unsigned.apk /tmp/variant > /dev/null
               mkdir -p "$CHI_WORK/artifacts"
               out="$CHI_WORK/artifacts/$base-$suffix.apk"
-              apksigner sign --ks "$CHI_SECRETS/${keystoreSecret}" --ks-pass "file:$CHI_SECRETS/${passwordSecret}" --out "$out" /tmp/unsigned.apk
+              apksigner sign --ks "$CHI_SECRETS/${keystoreSecret}" --ks-pass "file:$CHI_SECRETS/${passwordSecret}" ${lib.optionalString (keyPasswordSecret != null) ''--key-pass "file:$CHI_SECRETS/${keyPasswordSecret}"''} --v4-signing-enabled false --out "$out" /tmp/unsigned.apk
               apksigner verify "$out"
               echo "$base-$suffix.apk: $from -> $to"
             done <<'VARIANTS'
-          ${lib.concatMapStrings (v: "${v.suffix}\t${v.package}\t${v.label or ""}\n") variants}VARIANTS
+          ${lib.concatMapStrings (v: "${v.suffix}\t${v.package}\t${if v ? patch then lib.getExe v.patch else "-"}\t${v.label or ""}\n") variants}VARIANTS
           done
         '';
       };
