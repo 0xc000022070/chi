@@ -172,7 +172,7 @@ in rec {
         inherit name tags;
         secrets = [keystoreSecret passwordSecret] ++ lib.optional (keyPasswordSecret != null) keyPasswordSecret;
         timeout = 1800;
-        runtimeInputs = [(pkgs.apktool.override {inherit aapt;}) pkgs.apksigner pkgs.perl pkgs.coreutils];
+        runtimeInputs = [(pkgs.apktool.override {inherit aapt;}) pkgs.apksigner pkgs.perl pkgs.coreutils pkgs.findutils pkgs.gnused];
         script = ''
           shopt -s nullglob
           install -m 755 ${aapt}/bin/aapt2 /tmp/aapt2
