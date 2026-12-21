@@ -178,16 +178,25 @@ impl Runs {
     }
 
     fn github_token(&self, repo: &Repo, org: &str) -> Result<String, String> {
-        let path = builds::secret(
+        builds::secret(
             builds::secrets_dir().as_deref(),
             repo,
             org,
             "",
             "github-token",
-        )?;
-        std::fs::read_to_string(&path)
-            .map(|token| token.trim().to_owned())
-            .map_err(|e| format!("{}: {e}", path.display()))
+        )
+        .and_then(|path| {
+            std::fs::read_to_string(&path)
+                .map(|token| token.trim().to_owned())
+                .map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .or_else(|missing| {
+            std::env::var("NIX_CONFIG")
+                .ok()
+                .as_deref()
+                .and_then(source::github_token)
+                .ok_or(missing)
+        })
     }
 
     async fn deliver(
