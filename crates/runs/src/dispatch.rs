@@ -11,6 +11,11 @@ use crate::builders::{Builder, Ssh, quote};
 const RUN_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 const MAX_LOG: u64 = 4 * 1024 * 1024;
 
+/// The run's staging dir usually sits in the host's `/tmp`, so it is mounted back in; the inner user
+/// namespace restores the real uid.
+const PRIVATE_TMP: &str = r#"mkdir -p "$root/tmp/${tmp##*/}"
+  unshare -rm /bin/sh -ec 'mount --bind "$1" "$2/${1##*/}"; mount --rbind "$2" /tmp; u=$3 g=$4; shift 4; exec unshare -U --map-user="$u" --map-group="$g" -- "$@"' sh "$tmp" "$root/tmp" "$(id -u)" "$(id -g)" "#;
+
 pub(crate) struct Job {
     pub id: i64,
     pub build: bool,
@@ -53,6 +58,11 @@ fn script(job: &Job, builder: &Builder, nonce: &str) -> String {
         .iter()
         .map(|(key, value)| format!("  export {key}={value}\n"))
         .collect();
+    let private_tmp = if builder.system.ends_with("-linux") {
+        PRIVATE_TMP
+    } else {
+        ""
+    };
     let send_back = if job.build {
         "[ \"$status\" = 0 ] && tar -cf - -C \"$tmp/out\" .\n"
     } else {
@@ -62,11 +72,11 @@ fn script(job: &Job, builder: &Builder, nonce: &str) -> String {
         r#"set -u
 umask 077
 tmp=$(mktemp -d) || exit 1
+root="$HOME/.cache/chi/"{slug}
 ( trap 'kill "$s"; exit' TERM; sleep {timeout} & s=$!; wait "$s"; kill -TERM 0 ) </dev/null >/dev/null 2>&1 &
 watchdog=$!
-trap 'kill "$watchdog" 2>/dev/null; chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
+trap 'kill "$watchdog" 2>/dev/null; chmod -R u+w "$tmp"; rm -rf "$tmp"; rmdir "$root/tmp/${{tmp##*/}}" 2>/dev/null' EXIT
 trap 'exit 129' HUP INT TERM PIPE
-root="$HOME/.cache/chi/"{slug}
 lock="$root.pid"
 mkdir -p "$root"
 if [ -f "$lock" ] && read -r old stale < "$lock" &&
@@ -93,7 +103,7 @@ echo "$(ps -o pgid= -p $$ | tr -d ' ') {nonce}" > "$lock"
   {nix} --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths "path:$root/flake#"{attr} > "$tmp/package"
   package=$(tail -n 1 "$tmp/package")
 {exports}  cd "$root/work"
-  "$package/bin/{program}" < /dev/null
+  {private_tmp}"$package/bin/{program}" < /dev/null
 ) >&2
 status=$?
 echo "chi-run-{nonce} status=$status" >&2
@@ -256,6 +266,39 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[test]
+    fn a_linux_job_sees_its_own_tmp_and_its_staging_dir() {
+        let namespaces = std::process::Command::new("unshare")
+            .args(["-rm", "true"])
+            .status();
+        if !namespaces.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: no user namespaces here");
+            return;
+        }
+        let name = format!("chi-private-{}", shell::secret());
+        let root = std::env::temp_dir().join(format!("{name}-root"));
+        let tmp = Path::new("/tmp").join(&name);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("secret"), "s").unwrap();
+        let job = r#"/bin/sh -ec 'id -u; cat "$0/secret"; touch "$0/out" "/tmp/claimed-${0##*/}"' "$tmp""#;
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-ec", &format!("id -u\n{PRIVATE_TMP}{job}")])
+            .env("tmp", &tmp)
+            .env("root", &root)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{out:?}");
+        let (outside, inside) = text.split_once('\n').unwrap();
+        assert_eq!(inside, format!("{outside}\ns"));
+        let claimed = format!("claimed-{name}");
+        assert!(tmp.join("out").exists());
+        assert!(root.join("tmp").join(&claimed).exists());
+        assert!(!Path::new("/tmp").join(&claimed).exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[tokio::test]
     async fn a_fake_builder_gets_the_source_and_secrets_and_sends_artifacts_back() {
         let dir = std::env::temp_dir().join(format!("chi-dispatch-{}", shell::secret()));
@@ -283,7 +326,7 @@ mod tests {
         let builder = Builder {
             name: "nyx".to_owned(),
             ssh: "nyx".to_owned(),
-            system: "x86_64-linux".to_owned(),
+            system: "aarch64-darwin".to_owned(),
             nix: dir.join("nix").display().to_string(),
             probe: String::new(),
         };
