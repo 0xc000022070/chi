@@ -1,5 +1,6 @@
 {
   lib,
+  git,
   rustPlatform,
   procps,
   sqlite,
@@ -14,6 +15,6 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ./Cargo.lock;
   buildInputs = [sqlite];
-  nativeCheckInputs = [procps util-linux];
+  nativeCheckInputs = [git procps util-linux];
   meta.mainProgram = "chi";
 }
