@@ -99,6 +99,7 @@ impl Runs {
             return;
         }
         let default = event["repository"]["default_branch"] == branch;
+        let before = event["before"].clone();
         let (runs, repo, branch, commit) = (
             self.clone(),
             repo.clone(),
@@ -106,7 +107,7 @@ impl Runs {
             commit.to_owned(),
         );
         tokio::spawn(async move {
-            if let Err(error) = runs.learned(&repo, &branch, &commit, default).await {
+            if let Err(error) = runs.learned(&repo, &branch, &commit, default, before).await {
                 eprintln!("runs: routines of {} not read: {error}", repo.name);
             }
         });
@@ -118,6 +119,7 @@ impl Runs {
         branch: &str,
         commit: &str,
         default: bool,
+        before: Value,
     ) -> Result<(), String> {
         let slug = builds::slug(&repo.url).ok_or("the repo has no GitHub url")?;
         let source = source::prefetch(&self.nix, &slug, commit).await?;
@@ -129,7 +131,9 @@ impl Runs {
         }
         let event = json!({ "branch": branch });
         for (name, spec) in named(&specs).filter(|(_, spec)| wants(spec, "push", &event)) {
-            self.insert(repo, queued(name, spec, commit, branch, "push"))
+            let mut spec = spec.clone();
+            spec["before"] = before.clone();
+            self.insert(repo, queued(name, &spec, commit, branch, "push"))
                 .await
                 .map_err(|f| f.1)?;
         }

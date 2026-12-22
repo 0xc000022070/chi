@@ -7,6 +7,7 @@ use tokio::{process::Command, sync::oneshot};
 use crate::{Run, Runs, github, plain, recipe, source, text};
 
 const SKILLS: [&str; 3] = [".claude/skills", "skills", ".agents/skills"];
+const MAX_DIFF: usize = 200 * 1024;
 const OUTPUTS: [&str; 4] = ["pr", "issue", "note", "ntfy"];
 
 pub struct Filing {
@@ -44,6 +45,45 @@ fn skill(dir: &Path, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no skill {name:?} in {}", places.join(", ")))
 }
 
+fn before(spec: &Value) -> Option<&str> {
+    spec["before"].as_str().filter(|sha| {
+        sha.len() == 40
+            && sha.bytes().all(|b| b.is_ascii_hexdigit())
+            && sha.bytes().any(|b| b != b'0')
+    })
+}
+
+fn push(changes: &builds::Changes, head: &str) -> String {
+    let range = if changes.base.is_empty() {
+        format!("The push names no earlier commit, so this is {head} alone.")
+    } else {
+        format!("The pushed range is {}..{head}.", changes.base)
+    };
+    let commits: String = changes
+        .commits
+        .iter()
+        .map(|each| {
+            format!(
+                "{} {}\n{}\n",
+                text(&each["sha"]),
+                text(&each["subject"]),
+                text(&each["body"])
+            )
+        })
+        .collect();
+    let shown = &changes.diff[..changes.diff.floor_char_boundary(MAX_DIFF)];
+    let cut = if shown.len() < changes.diff.len() {
+        "\nThe diff is cut here: read the other files of the diffstat in the checkout, and name them in the report as read without their diff.\n"
+    } else {
+        ""
+    };
+    format!(
+        "\n\n# The push\n\n{range} The checkout has no git history: the commits, newest first, and their combined diff are below.\n\n\
+         {commits}\n{}\n{shown}{cut}",
+        changes.diffstat
+    )
+}
+
 fn prompt(run: &Run, slug: &str, spec: &Value, skill: &str) -> String {
     let allowed = recipes(spec);
     let allowed = if allowed.is_empty() {
@@ -68,6 +108,16 @@ fn prompt(run: &Run, slug: &str, spec: &Value, skill: &str) -> String {
         branch = run.branch,
         trigger = run.trigger,
     )
+}
+
+async fn briefing(run: &Run, slug: &str, spec: &Value, work: &Path) -> Result<String, String> {
+    let skill = skill(work, text(&spec["skill"]).as_str())?;
+    let prompt = prompt(run, slug, spec, &skill);
+    if run.trigger != "push" {
+        return Ok(prompt);
+    }
+    let changes = source::changes(slug, before(spec), &run.commit).await?;
+    Ok(prompt + &push(&changes, &run.commit))
 }
 
 async fn command(dir: &Path, program: &str, args: &[&str]) -> Result<(), String> {
@@ -136,7 +186,7 @@ impl Runs {
         );
         let source = source::prefetch(&self.nix, &slug, &run.commit).await?;
         checkout(&source, &work).await?;
-        let skill = skill(&work, spec["skill"].as_str().unwrap_or(""))?;
+        let prompt = briefing(run, &slug, &spec, &work).await?;
         let listener = recipe::listen(&bin, &socket)?;
         let server = tokio::spawn(self.clone().serve_recipes(
             listener,
@@ -147,7 +197,7 @@ impl Runs {
         let task = agents::Task {
             agent: agent(&spec).to_owned(),
             model: text(&spec["model"]),
-            prompt: prompt(run, &slug, &spec, &skill),
+            prompt,
             timeout: spec["timeout"].as_i64().unwrap_or(1800).clamp(60, 10_800),
             dir: work.clone(),
             bin,
@@ -285,6 +335,28 @@ impl Runs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_push_prompt_carries_the_range_and_says_when_the_diff_is_cut() {
+        let sha = "a".repeat(40);
+        assert_eq!(before(&json!({ "before": sha })), Some(sha.as_str()));
+        assert_eq!(before(&json!({ "before": "0".repeat(40) })), None);
+        assert_eq!(before(&json!({ "before": null })), None);
+        let mut changes = builds::Changes {
+            base: sha.clone(),
+            commits: vec![json!({ "sha": "b2", "subject": "fix it", "body": "why" })],
+            diffstat: " a.rs | +1 -0\n".to_owned(),
+            diff: "diff --git a/a.rs b/a.rs\n+x\n".to_owned(),
+        };
+        let whole = push(&changes, "b2");
+        assert!(whole.contains(&format!("{sha}..b2")) && whole.contains("b2 fix it\nwhy\n"));
+        assert!(whole.ends_with("+x\n"));
+        changes.base.clear();
+        changes.diff = "é".repeat(MAX_DIFF);
+        let cut = push(&changes, "b2");
+        assert!(cut.contains("b2 alone") && cut.contains("The diff is cut here"));
+        assert!(cut.len() < MAX_DIFF + 1024);
+    }
 
     #[test]
     fn skills_resolve_from_claude_then_skills_then_agents_dirs() {
