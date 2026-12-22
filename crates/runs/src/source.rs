@@ -8,6 +8,7 @@ use builds::Changes;
 use serde_json::Value;
 
 const NIX_TIMEOUT: Duration = Duration::from_secs(900);
+const GITHUB_FILES: usize = 300;
 const MAX_CHANGES: u64 = 32 * 1024 * 1024;
 
 async fn nix(program: &Path, args: &[&str]) -> Result<String, String> {
@@ -130,6 +131,21 @@ pub(crate) async fn head(slug: &str, reference: &str) -> Result<String, String> 
         .ok_or_else(|| "GitHub answered no commit sha".to_owned())
 }
 
+fn left_out(found: &Value, files: usize) -> String {
+    let listed = found["commits"].as_array().map_or(0, Vec::len);
+    let total = found["total_commits"].as_u64().unwrap_or(0);
+    let mut note = String::new();
+    if total > listed as u64 {
+        note.push_str(&format!(" (GitHub listed {listed} of {total} commits)\n"));
+    }
+    if files >= GITHUB_FILES {
+        note.push_str(&format!(
+            " (GitHub listed {files} files, its limit: there may be more)\n"
+        ));
+    }
+    note
+}
+
 fn changes_of(base: &str, found: &Value) -> Changes {
     let commits = found["commits"]
         .as_array()
@@ -161,6 +177,7 @@ fn changes_of(base: &str, found: &Value) -> Changes {
             .unwrap_or("(binary or too large, no patch)");
         diff.push_str(&format!("diff --git a/{name} b/{name}\n{patch}\n"));
     }
+    diffstat.push_str(&left_out(found, files.len()));
     Changes {
         base: base.to_owned(),
         commits,
@@ -235,6 +252,14 @@ mod tests {
                 .diff
                 .starts_with("diff --git a/src/a.rs b/src/a.rs\n@@ -1 +1 @@\n")
         );
+        let file = serde_json::json!({ "filename": "f", "additions": 1, "deletions": 0 });
+        let capped = serde_json::json!({
+            "total_commits": 251,
+            "commits": [commit("a1", "first")],
+            "files": vec![file; GITHUB_FILES],
+        });
+        let stat = changes_of("base", &capped).diffstat;
+        assert!(stat.contains("1 of 251 commits") && stat.contains("300 files, its limit"));
         let single = changes_of("", &commit("c3", "only"));
         assert_eq!(
             (single.commits.len(), single.commits[0]["subject"].as_str()),

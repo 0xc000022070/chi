@@ -22,6 +22,7 @@ pub(crate) struct Job {
     pub env: String,
     pub url: String,
     pub source: PathBuf,
+    pub skip: Vec<String>,
 }
 
 fn script(job: &Job, builder: &Builder, nonce: &str) -> String {
@@ -108,11 +109,17 @@ async fn stage_files(
     stage: &Path,
     token: &str,
     secrets: &[(String, PathBuf)],
+    skip: &[String],
 ) -> std::io::Result<()> {
     let chi = stage.join("chi");
     tokio::fs::create_dir_all(chi.join("secrets")).await?;
     tokio::fs::create_dir_all(stage.join("out")).await?;
     tokio::fs::write(chi.join("token"), token).await?;
+    let skip: String = skip
+        .iter()
+        .map(|path| format!("./{}\n", path.trim_end_matches('/')))
+        .collect();
+    tokio::fs::write(stage.join("skip"), skip).await?;
     for (name, path) in secrets {
         tokio::fs::copy(path, chi.join("secrets").join(name)).await?;
     }
@@ -124,12 +131,12 @@ fn pack(stage: &Path, source: &Path) -> std::io::Result<tokio::process::Child> {
         .args([
             "--mode=u+w",
             "--exclude=./.git",
-            "--transform",
-            "s,^\\.,src,S",
-            "-cf",
-            "-",
-            "-C",
+            "--anchored",
+            "--no-wildcards",
+            "--exclude-from",
         ])
+        .arg(stage.join("skip"))
+        .args(["--transform", "s,^\\.,src,S", "-cf", "-", "-C"])
         .arg(stage)
         .arg("chi")
         .arg("-C")
@@ -194,7 +201,9 @@ pub(crate) async fn run(
     log: &Path,
 ) -> Result<bool, String> {
     let io = |e: std::io::Error| e.to_string();
-    stage_files(stage, token, secrets).await.map_err(io)?;
+    stage_files(stage, token, secrets, &job.skip)
+        .await
+        .map_err(io)?;
     let nonce = shell::secret();
     let mut pack = pack(stage, &job.source).map_err(|e| format!("tar: {e}"))?;
     let sent: Stdio = pack
@@ -279,6 +288,12 @@ mod tests {
             probe: String::new(),
         };
         let ssh = Ssh::fake(dir.join("ssh"));
+        std::fs::create_dir_all(source.join("node_modules/zod")).unwrap();
+        std::fs::write(source.join("node_modules/zod/index.js"), "agent").unwrap();
+        std::fs::write(source.join("a[1].log"), "agent").unwrap();
+        let installed = home.join(".cache/chi/acme/app/work/node_modules/zod/index.js");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "builder").unwrap();
         let job = Job {
             id: 7,
             build: true,
@@ -290,6 +305,7 @@ mod tests {
             env: "staging".to_owned(),
             url: "http://chi".to_owned(),
             source: source.clone(),
+            skip: vec!["a[1].log".to_owned(), "node_modules/".to_owned()],
         };
         let secrets = [("key".to_owned(), dir.join("key"))];
         let (stage, log) = (dir.join("stage"), dir.join("log"));
@@ -320,7 +336,7 @@ mod tests {
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("v1\nacme/app staging nyx 42"), "{text}");
         let work = home.join(".cache/chi/acme/app/work");
-        assert!(work.join("cache").exists());
+        assert!(work.join("cache").exists() && !work.join("a[1].log").exists());
         assert!(
             stale.try_wait().unwrap().is_some(),
             "the stale run still runs"
@@ -337,6 +353,7 @@ mod tests {
         assert!(!work.join("tracked.txt").exists());
         assert!(work.join("other.txt").exists() && work.join("cache").exists());
         assert!(!stage.join("out/app.apk").exists());
+        assert_eq!(std::fs::read_to_string(&installed).unwrap(), "builder");
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.ends_with("[exit 3]\n"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();

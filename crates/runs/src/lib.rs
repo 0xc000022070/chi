@@ -779,6 +779,24 @@ impl Runs {
         }
     }
 
+    async fn job_source(
+        &self,
+        run: &Run,
+        builder: &Builder,
+        slug: &str,
+    ) -> Result<(PathBuf, Vec<String>), String> {
+        let commit = source::prefetch(&self.nix, slug, &run.commit).await?;
+        let Some(checkout) = agent_tree(&run.source, &builder.name) else {
+            return Ok((commit, Vec::new()));
+        };
+        let work = checkout.clone();
+        let skip = tokio::task::spawn_blocking(move || github::untracked(&commit, &work))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("reading the checkout: {e}"))?;
+        Ok((checkout, skip))
+    }
+
     async fn execute(&self, run: &Run, builder: &Builder) -> Result<(bool, Option<i64>), String> {
         let (repo, slug) = self.source_repo(run).await?;
         let spec: Value = serde_json::from_str(&run.spec).map_err(|e| e.to_string())?;
@@ -806,14 +824,13 @@ impl Runs {
                     .map(|path| (name.to_owned(), path))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let (source, skip) = self.job_source(run, builder, &slug).await?;
         let job = dispatch::Job {
             id: run.id,
             build,
             name: run.name.clone(),
-            source: match agent_tree(&run.source, &builder.name) {
-                Some(checkout) => checkout,
-                None => source::prefetch(&self.nix, &slug, &run.commit).await?,
-            },
+            source,
+            skip,
             commit_count: source::commit_count(&slug, &run.commit).await?,
             slug: slug.clone(),
             commit: run.commit.clone(),

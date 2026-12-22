@@ -63,7 +63,7 @@ fn content(mode: &str, path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn ignored(work: &Path) -> io::Result<Vec<String>> {
-    let git = work.with_extension("git");
+    let git = work.with_extension(format!("git-{}", shell::secret()));
     let run = |args: &[&str]| {
         std::process::Command::new("git")
             .arg("--git-dir")
@@ -94,6 +94,18 @@ fn ignored(work: &Path) -> io::Result<Vec<String>> {
         .filter(|p| !p.is_empty())
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect())
+}
+
+/// Gitignored paths the agent's checkout has and the commit does not, such as `node_modules`.
+pub(crate) fn untracked(source: &Path, work: &Path) -> io::Result<Vec<String>> {
+    let mut ignored = ignored(work)?;
+    ignored.retain(|path| {
+        source
+            .join(path.trim_end_matches('/'))
+            .symlink_metadata()
+            .is_err()
+    });
+    Ok(ignored)
 }
 
 fn drop_ignored(
@@ -312,10 +324,19 @@ mod tests {
             std::fs::create_dir_all(root.join("src")).unwrap();
             std::fs::write(root.join("same.txt"), "same").unwrap();
             std::fs::write(root.join("src/run.sh"), "echo").unwrap();
-            std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+            std::fs::write(root.join(".gitignore"), "node_modules/\ndist/\n*.log\n").unwrap();
         }
         std::fs::create_dir_all(work.join("node_modules/pkg")).unwrap();
         std::fs::write(work.join("node_modules/pkg/index.js"), "x").unwrap();
+        for root in [&source, &work] {
+            std::fs::create_dir_all(root.join("dist")).unwrap();
+            std::fs::write(root.join("dist/kept.js"), "x").unwrap();
+        }
+        std::fs::write(work.join("a[1].log"), "x").unwrap();
+        assert_eq!(
+            untracked(&source, &work).unwrap(),
+            ["a[1].log", "node_modules/"]
+        );
         std::fs::write(source.join("gone.txt"), "x").unwrap();
         std::fs::write(source.join("edit.txt"), "old").unwrap();
         std::fs::write(work.join("edit.txt"), "new").unwrap();

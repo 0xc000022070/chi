@@ -84,6 +84,15 @@ fn push(changes: &builds::Changes, head: &str) -> String {
     )
 }
 
+fn pushed(changes: Result<builds::Changes, String>, head: &str) -> String {
+    match changes {
+        Ok(changes) => push(&changes, head),
+        Err(error) => format!(
+            "\n\n# The push\n\nchi could not read the pushed range ({error}) and the checkout has no git history. Work from the checkout alone and say so in the report.\n"
+        ),
+    }
+}
+
 fn prompt(run: &Run, slug: &str, spec: &Value, skill: &str) -> String {
     let allowed = recipes(spec);
     let allowed = if allowed.is_empty() {
@@ -116,8 +125,8 @@ async fn briefing(run: &Run, slug: &str, spec: &Value, work: &Path) -> Result<St
     if run.trigger != "push" {
         return Ok(prompt);
     }
-    let changes = source::changes(slug, before(spec), &run.commit).await?;
-    Ok(prompt + &push(&changes, &run.commit))
+    let changes = source::changes(slug, before(spec), &run.commit).await;
+    Ok(prompt + &pushed(changes, &run.commit))
 }
 
 async fn command(dir: &Path, program: &str, args: &[&str]) -> Result<(), String> {
@@ -356,6 +365,9 @@ mod tests {
         let cut = push(&changes, "b2");
         assert!(cut.contains("b2 alone") && cut.contains("The diff is cut here"));
         assert!(cut.len() < MAX_DIFF + 1024);
+        assert!(
+            pushed(Err("404".to_owned()), "b2").contains("could not read the pushed range (404)")
+        );
     }
 
     #[test]
