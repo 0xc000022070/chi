@@ -53,7 +53,7 @@ fn prompt(run: &Run, slug: &str, spec: &Value, skill: &str) -> String {
     };
     let output = match output(spec) {
         "pr" => {
-            "Leave your changes in the checkout and do not commit or push: chi opens a pull request with them, your report as its description."
+            "Leave your changes in the checkout and do not commit or push: chi opens a pull request with them, your report as its description, so do not describe their commit state."
         }
         "issue" => "Your report is filed as an issue: its first line is the title.",
         _ => "Your report is attached to this run.",

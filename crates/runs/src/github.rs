@@ -62,8 +62,58 @@ fn content(mode: &str, path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+fn ignored(work: &Path) -> io::Result<Vec<String>> {
+    let git = work.with_extension("git");
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&git)
+            .arg("--work-tree")
+            .arg(work)
+            .args(args)
+            .output()
+    };
+    let listed = run(&["init", "-q"]).and_then(|_| {
+        run(&[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ])
+    });
+    let _ = std::fs::remove_dir_all(&git);
+    let listed = listed?;
+    if !listed.status.success() {
+        return Err(io::Error::other("git ls-files failed"));
+    }
+    Ok(listed
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect())
+}
+
+fn drop_ignored(
+    work: &Path,
+    before: &BTreeMap<String, Entry>,
+    after: &mut BTreeMap<String, Entry>,
+) -> io::Result<()> {
+    let ignored = ignored(work)?;
+    after.retain(|path, _| {
+        before.contains_key(path)
+            || !ignored
+                .iter()
+                .any(|i| path == i || (i.ends_with('/') && path.starts_with(i.as_str())))
+    });
+    Ok(())
+}
+
 pub(crate) fn changes(source: &Path, work: &Path) -> io::Result<Vec<Change>> {
-    let (before, after) = (files(source)?, files(work)?);
+    let (before, mut after) = (files(source)?, files(work)?);
+    drop_ignored(work, &before, &mut after)?;
     let (mut changes, mut bytes) = (Vec::new(), 0);
     for (path, (mode, file, len)) in &after {
         let same = match before.get(path) {
@@ -255,14 +305,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changes_list_edits_new_files_modes_links_and_deletions_but_never_git() {
+    fn changes_list_edits_new_files_modes_links_and_deletions_but_never_git_or_ignored() {
         let dir = std::env::temp_dir().join(format!("chi-changes-{}", shell::secret()));
         let (source, work) = (dir.join("source"), dir.join("work"));
         for root in [&source, &work] {
             std::fs::create_dir_all(root.join("src")).unwrap();
             std::fs::write(root.join("same.txt"), "same").unwrap();
             std::fs::write(root.join("src/run.sh"), "echo").unwrap();
+            std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
         }
+        std::fs::create_dir_all(work.join("node_modules/pkg")).unwrap();
+        std::fs::write(work.join("node_modules/pkg/index.js"), "x").unwrap();
         std::fs::write(source.join("gone.txt"), "x").unwrap();
         std::fs::write(source.join("edit.txt"), "old").unwrap();
         std::fs::write(work.join("edit.txt"), "new").unwrap();
