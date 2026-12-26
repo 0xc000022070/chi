@@ -11,14 +11,14 @@ argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false }
-getrandom = "0.3"
+getrandom = "0.4"
 http-body-util = "0.1"
 maud = "0.27"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "process", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
